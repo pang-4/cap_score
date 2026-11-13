@@ -1,4 +1,4 @@
-// Package voting은 온라인 투표(학부·학과·학번·이름 + 학부별 1·2·3위)와 관리자 투표 결과를 담당한다.
+// Package voting은 공개 목록(학부·학과·팀), 온라인 투표(학부·학과·학번·이름 + 학부별 1·2·3위), 관리자 투표 결과를 담당한다.
 package voting
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -35,7 +36,7 @@ func NewHandler(db *pgxpool.Pool, runner *ops.Runner) *Handler {
 
 func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 	admin := func(fn http.HandlerFunc) http.HandlerFunc { return a.Require(fn, auth.RoleAdmin) }
-	mux.HandleFunc("GET /api/vote/options", h.options)
+	mux.HandleFunc("GET /api/options", h.options)
 	mux.HandleFunc("POST /api/vote", h.vote)
 	mux.HandleFunc("GET /api/admin/voting/results", admin(h.results))
 	mux.HandleFunc("GET /api/admin/voting/export/{format}", admin(export.Handler("votes", h.book)))
@@ -46,20 +47,15 @@ type option struct {
 	Name string `json:"name"`
 }
 
-type teamOption struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	ProjectTitle string `json:"projectTitle"`
-}
-
 type fieldOption struct {
-	ID          int64        `json:"id"`
-	Name        string       `json:"name"`
-	Departments []option     `json:"departments"`
-	Teams       []teamOption `json:"teams"`
+	ID          int64    `json:"id"`
+	Name        string   `json:"name"`
+	Departments []option `json:"departments"`
+	Teams       []option `json:"teams"` // 팀순서대로
 }
 
-// options는 투표 화면에 필요한 목록(학부 → 학과, 학부별 작품)을 한 번에 준다.
+// options는 로그인·투표 화면에 필요한 공개 목록(학부 → 학과, 학부별 팀)과 진행 상태를 한 번에 준다.
+// 팀원 이름·학번은 넣지 않는다.
 func (h *Handler) options(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	st, err := ops.ReadState(ctx, h.db)
@@ -71,7 +67,7 @@ func (h *Handler) options(w http.ResponseWriter, r *http.Request) {
 		SELECT f.id, f.name,
 		       COALESCE((SELECT json_agg(json_build_object('id', d.id, 'name', d.name) ORDER BY d.sort_order)
 		                 FROM departments d WHERE d.field_id = f.id), '[]'),
-		       COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'projectTitle', t.project_title) ORDER BY t.id)
+		       COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.sort_order)
 		                 FROM teams t WHERE t.field_id = f.id), '[]')
 		FROM fields f ORDER BY f.sort_order`)
 	if err != nil {
@@ -79,7 +75,7 @@ func (h *Handler) options(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields, err := pgx.CollectRows(rows, pgx.RowToStructByPos[fieldOption])
-	httpx.Respond(w, map[string]any{"voting": st.Voting, "fields": fields}, err)
+	httpx.Respond(w, map[string]any{"judging": st.Judging, "voting": st.Voting, "fields": fields}, err)
 }
 
 type fieldChoice struct {
@@ -189,23 +185,22 @@ func (h *Handler) vote(w http.ResponseWriter, r *http.Request) {
 }
 
 type TeamVotes struct {
-	FieldID      int64  `json:"fieldId"`
-	FieldName    string `json:"fieldName"`
-	TeamID       int64  `json:"teamId"`
-	TeamName     string `json:"teamName"`
-	ProjectTitle string `json:"projectTitle"`
-	First        int64  `json:"first"`
-	Second       int64  `json:"second"`
-	Third        int64  `json:"third"`
-	Total        int64  `json:"total"`
-	Rank         int64  `json:"rank"`
-	Tied         bool   `json:"tied"`
+	FieldID   int64  `json:"fieldId"`
+	FieldName string `json:"fieldName"`
+	TeamID    int64  `json:"teamId"`
+	TeamName  string `json:"teamName"`
+	First     int64  `json:"first"`
+	Second    int64  `json:"second"`
+	Third     int64  `json:"third"`
+	Total     int64  `json:"total"`
+	Rank      int64  `json:"rank"`
+	Tied      bool   `json:"tied"`
 }
 
 // 투표 순위 = 1위 표 → 2위 표 → 3위 표 수. 모두 같으면 공동 순위.
 const resultsSQL = `
 WITH counted AS (
-	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.project_title,
+	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.sort_order AS team_order,
 	       count(*) FILTER (WHERE vc.rank = 1) AS r1,
 	       count(*) FILTER (WHERE vc.rank = 2) AS r2,
 	       count(*) FILTER (WHERE vc.rank = 3) AS r3
@@ -216,10 +211,10 @@ WITH counted AS (
 ), ranked AS (
 	SELECT *, rank() OVER (PARTITION BY field_id ORDER BY r1 DESC, r2 DESC, r3 DESC) AS rnk FROM counted
 )
-SELECT field_id, field_name, team_id, team_name, project_title, r1, r2, r3, r1 + r2 + r3, rnk,
+SELECT field_id, field_name, team_id, team_name, r1, r2, r3, r1 + r2 + r3, rnk,
        count(*) OVER (PARTITION BY field_id, rnk) > 1
 FROM ranked
-ORDER BY sort_order, rnk, team_id`
+ORDER BY sort_order, rnk, team_order`
 
 func (h *Handler) load(ctx context.Context) (teams []TeamVotes, voters int64, err error) {
 	if err = h.db.QueryRow(ctx, `SELECT count(*) FROM votes`).Scan(&voters); err != nil {
@@ -238,34 +233,90 @@ func (h *Handler) results(w http.ResponseWriter, r *http.Request) {
 	httpx.Respond(w, map[string]any{"voters": voters, "teams": teams}, err)
 }
 
+// exportChoice는 내려받을 때 체크한 내용이다: ?part=results&part=voters&field=1&field=3
+// field를 하나도 안 주면 모든 학부의 결과를 넣는다.
+type exportChoice struct {
+	results, voters bool
+	fields          map[int64]bool
+}
+
+func parseExportChoice(r *http.Request) (exportChoice, error) {
+	q := r.URL.Query()
+	c := exportChoice{fields: map[int64]bool{}}
+	for _, part := range q["part"] {
+		switch part {
+		case "results":
+			c.results = true
+		case "voters":
+			c.voters = true
+		default:
+			return c, httpx.BadRequest("알 수 없는 내보내기 항목입니다.")
+		}
+	}
+	for _, f := range q["field"] {
+		id, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			return c, httpx.BadRequest("잘못된 학부입니다.")
+		}
+		c.fields[id] = true
+	}
+	if !c.results && !c.voters {
+		return c, httpx.BadRequest("내보낼 내용을 하나 이상 고르세요.")
+	}
+	return c, nil
+}
+
+func (c exportChoice) includes(fieldID int64) bool { return len(c.fields) == 0 || c.fields[fieldID] }
+
 func (h *Handler) book(r *http.Request) (*export.Book, error) {
-	ctx := r.Context()
-	teams, _, err := h.load(ctx)
+	choice, err := parseExportChoice(r)
 	if err != nil {
 		return nil, err
 	}
+	ctx := r.Context()
 	b := export.NewBook("온라인 투표 결과")
-	for _, t := range teams {
-		rank := fmt.Sprint(t.Rank)
-		if t.Tied {
-			rank = "공동 " + rank
+	if choice.results {
+		teams, _, err := h.load(ctx)
+		if err != nil {
+			return nil, err
 		}
-		b.Sheet(t.FieldName, "순위", "팀", "작품 이름", "1위 표", "2위 표", "3위 표", "합계").
-			Add(rank, t.TeamName, t.ProjectTitle, t.First, t.Second, t.Third, t.Total)
+		for _, t := range teams {
+			if !choice.includes(t.FieldID) {
+				continue
+			}
+			rank := fmt.Sprint(t.Rank)
+			if t.Tied {
+				rank = "공동 " + rank
+			}
+			b.Sheet(t.FieldName, "순위", "팀", "1위 표", "2위 표", "3위 표", "합계").
+				Add(rank, t.TeamName, t.First, t.Second, t.Third, t.Total)
+		}
 	}
+	if choice.voters {
+		if err := h.addVoters(ctx, b); err != nil {
+			return nil, err
+		}
+	}
+	if b.Empty() {
+		return nil, httpx.BadRequest("선택한 학부의 결과가 없습니다.")
+	}
+	return b, nil
+}
 
+// addVoters는 투표한 사람 명단(투표 순서대로)을 시트로 넣는다.
+func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	rows, err := h.db.Query(ctx, `
 		SELECT v.voter_student_no, v.voter_name, f.name, d.name, to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
 		FROM votes v JOIN departments d ON d.id = v.department_id JOIN fields f ON f.id = v.voter_field_id
 		ORDER BY v.created_at`)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	voters := b.Sheet("투표자", "학번", "이름", "학부", "학과", "투표 시각")
+	voters := b.Sheet("투표자 명단", "학번", "이름", "학부", "학과", "투표 시각")
 	var no, name, field, dept, at string
 	_, err = pgx.ForEachRow(rows, []any{&no, &name, &field, &dept, &at}, func() error {
 		voters.Add(no, name, field, dept, at)
 		return nil
 	})
-	return b, err
+	return err
 }

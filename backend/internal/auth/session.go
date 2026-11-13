@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simsa/internal/ops"
@@ -20,16 +21,16 @@ type Role string
 
 const (
 	RoleAdmin   Role = "admin"
-	RoleStudent Role = "student"
+	RoleStudent Role = "student" // 학생 심사단
 )
 
 type Session struct {
-	tokenHash          []byte
-	Role               Role
-	StudentID          int64  // 관리자면 0
-	StudentNo          string // 관리자면 "admin"
-	Name               string
-	MustChangePassword bool
+	tokenHash []byte
+	Role      Role
+	JudgeID   int64  // 관리자면 0
+	StudentNo string // 관리자면 "admin"
+	Name      string
+	Team      string // 관리자면 ""
 }
 
 var errNoSession = errors.New("세션 없음")
@@ -42,60 +43,50 @@ func hashToken(token string) []byte {
 	return sum[:]
 }
 
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 type sessionStore struct {
 	db *pgxpool.Pool
 }
 
-func (s *sessionStore) Create(ctx context.Context, acc account) (string, error) {
+// Create는 새 세션을 만든다. judgeID와 adminID 중 하나만 준다.
+// q로 트랜잭션을 넘기면 심사단 자리 확보와 세션 생성이 함께 성공하거나 함께 취소된다.
+func (s *sessionStore) Create(ctx context.Context, q execer, role Role, judgeID *int64, adminID *int16) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-
-	var studentID *int64
-	var adminID *int16
-	if acc.role == RoleStudent {
-		studentID = &acc.id
-	} else {
-		id := int16(acc.id)
-		adminID = &id
-	}
-
-	_, err := s.db.Exec(ctx, `
-		INSERT INTO sessions (token_hash, role, student_id, admin_id, expires_at)
-		VALUES ($1, $2, $3, $4, $5)`,
-		hashToken(token), acc.role, studentID, adminID, time.Now().Add(sessionTTL))
+	_, err := q.Exec(ctx, `
+		INSERT INTO sessions (token_hash, role, judge_id, admin_id, expires_at) VALUES ($1, $2, $3, $4, $5)`,
+		hashToken(token), role, judgeID, adminID, time.Now().Add(sessionTTL))
 	return token, err
 }
 
 func (s *sessionStore) Lookup(ctx context.Context, token string) (*Session, error) {
 	sess := &Session{tokenHash: hashToken(token)}
-	var studentID *int64
+	var judgeID *int64
 	err := s.db.QueryRow(ctx, `
-		SELECT s.role, s.student_id, COALESCE(st.student_no, 'admin'), COALESCE(st.name, '관리자'),
-		       COALESCE(st.must_change_password, false)
+		SELECT s.role, s.judge_id, COALESCE(j.student_no, 'admin'), COALESCE(m.name, '관리자'), COALESCE(t.name, '')
 		FROM sessions s
-		LEFT JOIN students st ON st.id = s.student_id
+		LEFT JOIN judges j ON j.id = s.judge_id
+		LEFT JOIN members m ON m.id = j.member_id
+		LEFT JOIN teams t ON t.id = j.team_id
 		WHERE s.token_hash = $1 AND s.expires_at > now()`,
-		sess.tokenHash).Scan(&sess.Role, &studentID, &sess.StudentNo, &sess.Name, &sess.MustChangePassword)
+		sess.tokenHash).Scan(&sess.Role, &judgeID, &sess.StudentNo, &sess.Name, &sess.Team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNoSession
 	}
-	if studentID != nil {
-		sess.StudentID = *studentID
+	if judgeID != nil {
+		sess.JudgeID = *judgeID
 	}
 	return sess, err
 }
 
 func (s *sessionStore) Delete(ctx context.Context, sess *Session) error {
 	_, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, sess.tokenHash)
-	return err
-}
-
-// DeleteOthers는 현재 세션만 남기고 같은 학생의 다른 세션을 모두 끊는다 (비밀번호 변경 후).
-func (s *sessionStore) DeleteOthers(ctx context.Context, sess *Session) error {
-	_, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE student_id = $1 AND token_hash <> $2`, sess.StudentID, sess.tokenHash)
 	return err
 }
 

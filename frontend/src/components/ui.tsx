@@ -37,12 +37,16 @@ export function Button({ variant = 'primary', busy, children, disabled, ...rest 
   )
 }
 
-export function TextField({ label, hint, ...rest }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+export function TextField({ label, hint, error, ...rest }: InputHTMLAttributes<HTMLInputElement> & {
+  label: string
+  hint?: string
+  error?: string
+}) {
   return (
     <label className="field">
       <span className="field__label">{label}</span>
-      <input className="input" {...rest} />
-      {hint && <span className="field__hint">{hint}</span>}
+      <input className={error ? 'input input--error' : 'input'} aria-invalid={!!error} {...rest} />
+      {error ? <span className="field__error" role="alert">{error}</span> : hint && <span className="field__hint">{hint}</span>}
     </label>
   )
 }
@@ -55,12 +59,14 @@ export function SelectField({ label, placeholder, options, ...rest }: SelectHTML
   return (
     <label className="field">
       <span className="field__label">{label}</span>
-      <select className="input" {...rest}>
-        <option value="">{placeholder}</option>
-        {options.map((o) => (
-          <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
-        ))}
-      </select>
+      <span className="select">
+        <select className="input" {...rest}>
+          <option value="">{placeholder}</option>
+          {options.map((o) => (
+            <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
+          ))}
+        </select>
+      </span>
     </label>
   )
 }
@@ -127,5 +133,14 @@ export function Table<T>({ columns, rows, rowKey, rowClass }: {
         </tbody>
       </table>
     </div>
+  )
+}
+
+export function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="checkbox">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>{label}</span>
+    </label>
   )
 }

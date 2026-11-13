@@ -16,31 +16,43 @@ INSERT INTO fields (id, name, sort_order) VALUES
     (3, 'HUMAN', 3),
     (4, 'ART',   4);
 
--- 팀 (분야별 20팀)
+-- 팀 (명단 엑셀의 팀순서대로)
 CREATE TABLE teams (
-    id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    field_id       smallint NOT NULL REFERENCES fields(id),
-    name           text NOT NULL,
-    project_title  text NOT NULL,
-    created_at     timestamptz NOT NULL DEFAULT now(),
-    updated_at     timestamptz NOT NULL DEFAULT now(),
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    field_id    smallint NOT NULL REFERENCES fields(id),
+    name        text NOT NULL,
+    sort_order  integer NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now(),
     UNIQUE (field_id, name),
     UNIQUE (id, field_id)          -- 투표 선택이 같은 분야 팀인지 FK로 검사하기 위함
 );
 
--- 학생 심사자 (팀당 2명)
-CREATE TABLE students (
-    id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    student_no            text NOT NULL UNIQUE,      -- 학번 = 로그인 아이디
-    name                  text NOT NULL,
-    team_id               bigint NOT NULL REFERENCES teams(id),
-    password_hash         text NOT NULL,             -- 초기값은 '1111'의 해시
-    must_change_password  boolean NOT NULL DEFAULT true,
-    submitted_at          timestamptz,               -- NULL = 미제출, 값 있음 = 최종 제출
-    created_at            timestamptz NOT NULL DEFAULT now(),
-    updated_at            timestamptz NOT NULL DEFAULT now()
+-- 팀원 명단. 한 사람(학번)이 여러 팀에 있을 수 있다.
+CREATE TABLE members (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    team_id     bigint NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    student_no  text NOT NULL,
+    name        text NOT NULL,
+    UNIQUE (team_id, student_no),
+    UNIQUE (id, team_id, student_no)   -- 심사단이 실제 팀원인지 FK로 검사하기 위함
 );
-CREATE INDEX students_team_id_idx ON students(team_id);
+CREATE INDEX members_student_no_idx ON members(student_no);
+
+-- 심사단: 팀원이 로그인하는 순간 그 팀의 1번 또는 2번 자리를 차지한다.
+--   UNIQUE (team_id, slot) → 동시에 로그인해도 팀당 최대 2명
+--   UNIQUE (student_no)    → 한 사람은 한 팀에서만 심사단
+CREATE TABLE judges (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    member_id     bigint NOT NULL UNIQUE,
+    team_id       bigint NOT NULL,
+    student_no    text NOT NULL UNIQUE,
+    slot          smallint NOT NULL CHECK (slot IN (1, 2)),
+    claimed_at    timestamptz NOT NULL DEFAULT now(),
+    submitted_at  timestamptz,           -- NULL = 미제출, 값 있음 = 최종 제출
+    UNIQUE (team_id, slot),
+    FOREIGN KEY (member_id, team_id, student_no) REFERENCES members(id, team_id, student_no) ON DELETE CASCADE
+);
 
 -- 관리자 (1명, 비밀번호 해시는 서버 첫 실행 시 .env의 ADMIN_PASSWORD로 넣음)
 CREATE TABLE admins (
@@ -49,18 +61,18 @@ CREATE TABLE admins (
     password_hash  text NOT NULL
 );
 
--- 평가 점수 (학생 1명 × 대상 팀 1개 = 1행)
+-- 평가 점수 (심사단 1명 × 대상 팀 1개 = 1행)
 -- 항목은 빈칸(NULL) 허용, 입력된 값만 범위 검사
 -- 본인 팀·다른 분야 평가 금지는 백엔드에서 검사
 CREATE TABLE evaluations (
-    student_id   bigint NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    judge_id     bigint NOT NULL REFERENCES judges(id) ON DELETE CASCADE,
     team_id      bigint NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     creativity   smallint CHECK (creativity  BETWEEN 20 AND 40),
     technical    smallint CHECK (technical   BETWEEN 20 AND 40),
     feasibility  smallint CHECK (feasibility BETWEEN 10 AND 20),
     total        smallint GENERATED ALWAYS AS (creativity + technical + feasibility) STORED,  -- 하나라도 NULL이면 NULL
     updated_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (student_id, team_id)
+    PRIMARY KEY (judge_id, team_id)
 );
 CREATE INDEX evaluations_team_id_idx ON evaluations(team_id);
 
@@ -82,12 +94,12 @@ INSERT INTO system_state DEFAULT VALUES;
 CREATE TABLE sessions (
     token_hash  bytea PRIMARY KEY,
     role        text NOT NULL CHECK (role IN ('admin', 'student')),
-    student_id  bigint REFERENCES students(id) ON DELETE CASCADE,
+    judge_id    bigint REFERENCES judges(id) ON DELETE CASCADE,   -- 심사단 해제 시 로그인도 끊김
     admin_id    smallint REFERENCES admins(id) ON DELETE CASCADE,
     created_at  timestamptz NOT NULL DEFAULT now(),
     expires_at  timestamptz NOT NULL,
-    CHECK ((role = 'student' AND student_id IS NOT NULL AND admin_id IS NULL)
-        OR (role = 'admin'   AND admin_id   IS NOT NULL AND student_id IS NULL))
+    CHECK ((role = 'student' AND judge_id IS NOT NULL AND admin_id IS NULL)
+        OR (role = 'admin'   AND admin_id IS NOT NULL AND judge_id IS NULL))
 );
 CREATE INDEX sessions_expires_at_idx ON sessions(expires_at);
 
@@ -165,7 +177,7 @@ CREATE TABLE audit_logs (
     at          timestamptz NOT NULL DEFAULT now(),
     actor_role  text NOT NULL CHECK (actor_role IN ('admin', 'student', 'public', 'system')),
     actor_id    text,                 -- 학번 또는 admin
-    action      text NOT NULL,        -- 예: evaluation.save, student.submit, admin.unsubmit, judging.open
+    action      text NOT NULL,        -- 예: judge.login, evaluation.save, judging.submit, judge.release, judging.open
     detail      jsonb NOT NULL DEFAULT '{}'
 );
 CREATE INDEX audit_logs_at_idx ON audit_logs(at);

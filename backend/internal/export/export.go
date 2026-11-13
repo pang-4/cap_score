@@ -48,6 +48,8 @@ func (b *Book) Sheet(name string, headers ...string) *Sheet {
 
 func (s *Sheet) Add(cells ...any) { s.Rows = append(s.Rows, cells) }
 
+func (b *Book) Empty() bool { return len(b.sheets) == 0 }
+
 // safeCell은 엑셀이 수식으로 실행하지 않도록 수식 시작 문자 앞에 '를 붙인다 (CSV/수식 인젝션 방지).
 func safeCell(v any) any {
 	str, ok := v.(string)

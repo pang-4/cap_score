@@ -7,11 +7,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const (
-	bcryptCost      = bcrypt.DefaultCost
-	maxPasswordLen  = 72 // bcrypt가 처리하는 최대 바이트 수
-	InitialPassword = "1111"
-)
+const bcryptCost = bcrypt.DefaultCost
 
 // Hasher는 bcrypt 계산을 정해진 개수만큼만 동시에 실행한다.
 // 로그인이 몰려도 CPU를 다 쓰지 않고 차례대로 처리하기 위함.

@@ -25,7 +25,7 @@ export function Judge() {
   const s = sheet.data
 
   return (
-    <Page title="작품 심사" subtitle={s ? `${s.field} · ${session?.name}` : session?.name}
+    <Page title="작품 심사" subtitle={s ? `${s.field} · ${s.team} · ${session?.name}` : session?.name}
       actions={<Button variant="ghost" onClick={logout}>로그아웃</Button>}>
       {s ? <Sheet sheet={s} reload={sheet.reload} /> : <Loading error={sheet.error} />}
     </Page>
@@ -38,7 +38,7 @@ function Sheet({ sheet, reload }: { sheet: JudgingSheet; reload: () => void }) {
   const editable = sheet.judging === 'open' && !sheet.finalized && !sheet.submitted
 
   const doSubmit = () => {
-    if (!confirm('최종 제출하면 더 이상 수정할 수 없습니다. 제출할까요?')) return
+    if (!confirm(submitMessage(sheet.teams))) return
     submit.run(() => api.send('POST', '/judging/submit').then(reload))
   }
 
@@ -53,8 +53,7 @@ function Sheet({ sheet, reload }: { sheet: JudgingSheet; reload: () => void }) {
             <button className="team__summary" aria-expanded={openId === team.id}
               onClick={() => setOpenId(openId === team.id ? null : team.id)}>
               <span className="team__names">
-                <strong>{team.projectTitle}</strong>
-                <span className="muted">{team.name}</span>
+                <strong>{team.name}</strong>
               </span>
               <span className="team__meta">
                 {team.status === 'complete' && <span className="team__total">{total(team)}점</span>}
@@ -78,6 +77,15 @@ function Sheet({ sheet, reload }: { sheet: JudgingSheet; reload: () => void }) {
   )
 }
 
+// submitMessage는 최종 제출 확인 문구다. 점수를 다 넣지 않은 팀이 있으면 그 팀들을 알려준다.
+function submitMessage(teams: TargetTeam[]) {
+  const lock = '최종 제출하면 더 이상 수정할 수 없습니다.'
+  const missing = teams.filter((t) => t.status !== 'complete').map((t) => t.name)
+  if (missing.length === 0) return `${lock}\n제출할까요?`
+  const names = missing.length > 5 ? `${missing.slice(0, 5).join(', ')} 외 ${missing.length - 5}팀` : missing.join(', ')
+  return `점수를 다 입력하지 않은 팀이 ${missing.length}개 있습니다.\n(${names})\n\n입력하지 않은 팀은 평균에서 빠집니다.\n${lock}\n그대로 제출할까요?`
+}
+
 function total(t: Scores) {
   return (t.creativity ?? 0) + (t.technical ?? 0) + (t.feasibility ?? 0)
 }
@@ -94,7 +102,28 @@ function ScoreEditor({ team, editable, onSaved }: { team: TargetTeam; editable: 
   const [values, setValues] = useState(() =>
     Object.fromEntries(criteria.map((c) => [c.key, team[c.key]?.toString() ?? ''])) as Record<keyof Scores, string>,
   )
+  const [warnings, setWarnings] = useState<Partial<Record<keyof Scores, string>>>({})
   const action = useAction()
+
+  // 범위를 벗어난 값은 칸을 비우고 다시 입력하라고 알린다.
+  const set = (c: (typeof criteria)[number], value: string, warning = '') => {
+    setValues((v) => ({ ...v, [c.key]: value }))
+    setWarnings((w) => ({ ...w, [c.key]: warning }))
+  }
+  const rangeText = (c: (typeof criteria)[number]) => `${c.min}~${c.max}점 사이로 다시 입력하세요.`
+
+  // 최대보다 크면 입력하는 순간 지운다 (예: 100). 숫자 외 문자는 무시한다.
+  const onType = (c: (typeof criteria)[number], raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, '')
+    if (digits !== '' && Number(digits) > c.max) return set(c, '', rangeText(c))
+    set(c, digits)
+  }
+
+  // 최소보다 작으면 칸을 벗어날 때 지운다 (30을 치려면 3을 먼저 치기 때문).
+  const onLeave = (c: (typeof criteria)[number]) => {
+    const value = values[c.key]
+    if (value !== '' && Number(value) < c.min) set(c, '', rangeText(c))
+  }
 
   // 빈칸은 null, 숫자는 정수·범위 검사 (서버에서도 다시 검사)
   const parse = (): Scores | string => {
@@ -122,9 +151,9 @@ function ScoreEditor({ team, editable, onSaved }: { team: TargetTeam; editable: 
     <div className="score-editor">
       <div className="score-grid">
         {criteria.map((c) => (
-          <TextField key={c.key} label={c.label} hint={`${c.min}~${c.max}점`} inputMode="numeric" pattern="[0-9]*"
-            disabled={!editable} value={values[c.key]} placeholder="-"
-            onChange={(e) => setValues({ ...values, [c.key]: e.target.value.replace(/[^0-9]/g, '') })} />
+          <TextField key={c.key} label={c.label} hint={`${c.min}~${c.max}점`} error={warnings[c.key]}
+            inputMode="numeric" pattern="[0-9]*" disabled={!editable} value={values[c.key]} placeholder="-"
+            onChange={(e) => onType(c, e.target.value)} onBlur={() => onLeave(c)} />
         ))}
       </div>
       <Alert>{action.error}</Alert>

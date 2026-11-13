@@ -18,12 +18,7 @@ func SessionFrom(ctx context.Context) *Session {
 }
 
 // Require는 로그인한 사용자만 통과시킨다. roles를 주면 그 역할만 허용한다.
-// 비밀번호를 아직 바꾸지 않은 학생은 막는다.
 func (h *Handler) Require(next http.HandlerFunc, roles ...Role) http.HandlerFunc {
-	return h.withSession(next, false, roles...)
-}
-
-func (h *Handler) withSession(next http.HandlerFunc, allowMustChange bool, roles ...Role) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || token == "" {
@@ -41,10 +36,6 @@ func (h *Handler) withSession(next http.HandlerFunc, allowMustChange bool, roles
 		}
 		if len(roles) > 0 && !slices.Contains(roles, sess.Role) {
 			httpx.Error(w, http.StatusForbidden, "권한이 없습니다.")
-			return
-		}
-		if sess.MustChangePassword && !allowMustChange {
-			httpx.Error(w, http.StatusForbidden, "비밀번호를 먼저 변경하세요.")
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, sess)))

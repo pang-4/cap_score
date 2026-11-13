@@ -4,13 +4,13 @@ import { Link } from 'react-router'
 import { Alert, Button, Card, Loading, Page, SelectField, TextField } from '../components/ui'
 import { api } from '../lib/api'
 import { useAction, useLoad } from '../lib/hooks'
-import type { VoteOptions } from '../lib/types'
+import type { Options } from '../lib/types'
 
 const ranks = ['1위', '2위', '3위']
 const emptyPicks = () => ['', '', '']
 
 export function Vote() {
-  const options = useLoad(() => api.get<VoteOptions>('/vote/options'))
+  const options = useLoad(() => api.get<Options>('/options'))
   const [done, setDone] = useState(false)
 
   return (
@@ -31,7 +31,7 @@ function Done() {
   )
 }
 
-function VoteForm({ options, onDone }: { options: VoteOptions; onDone: () => void }) {
+function VoteForm({ options, onDone }: { options: Options; onDone: () => void }) {
   const [fieldId, setFieldId] = useState('')
   const [departmentId, setDepartmentId] = useState('')
   const [studentNo, setStudentNo] = useState('')
@@ -86,11 +86,11 @@ function VoteForm({ options, onDone }: { options: VoteOptions; onDone: () => voi
           <Card key={field.id} title={`${i + 2}. ${field.name} 작품`}>
             <div className="stack">
               {ranks.map((label, rank) => (
-                <SelectField key={label} label={label} placeholder="작품 선택" value={chosen[rank]}
+                <SelectField key={label} label={label} placeholder="팀 선택" value={chosen[rank]}
                   onChange={(e) => pick(field.id, rank, e.target.value)}
                   options={field.teams.map((t) => ({
                     value: t.id,
-                    label: `${t.projectTitle} (${t.name})`,
+                    label: t.name,
                     disabled: chosen.some((c, r) => r !== rank && c === String(t.id)), // 같은 작품 중복 선택 방지
                   }))} />
               ))}

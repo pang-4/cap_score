@@ -3,7 +3,7 @@
 export type Role = 'admin' | 'student'
 export type Status = 'ready' | 'open' | 'closed'
 
-export type Session = { role: Role; name: string; mustChangePassword: boolean }
+export type Session = { role: Role; name: string; team?: string }
 
 export type Scores = {
   creativity: number | null
@@ -14,7 +14,6 @@ export type Scores = {
 export type TargetTeam = Scores & {
   id: number
   name: string
-  projectTitle: string
   status: 'complete' | 'partial' | 'empty'
 }
 
@@ -22,6 +21,7 @@ export type JudgingSheet = {
   judging: Status
   finalized: boolean
   field: string
+  team: string
   submitted: boolean
   completed: number
   teams: TargetTeam[]
@@ -29,35 +29,36 @@ export type JudgingSheet = {
 
 export type AdminState = { judging: Status; voting: Status; finalized: boolean }
 
-export type FieldSummary = { id: number; name: string; teams: number; students: number }
+export type FieldSummary = { id: number; name: string; teams: number; members: number; judges: number }
 
-export type RosterStudent = {
+export type RosterMember = {
   id: number
   studentNo: string
   name: string
-  submitted: boolean
-  mustChangePassword: boolean
+  judge: { id: number; slot: number; submitted: boolean } | null
 }
 
-export type RosterTeam = { id: number; name: string; projectTitle: string; students: RosterStudent[] }
+export type RosterTeam = { id: number; name: string; order: number; members: RosterMember[] }
 
 export type ChangeAction = 'add' | 'update' | 'remove'
 
-export type TeamChange = { action: ChangeAction; name: string; projectBefore?: string; projectAfter?: string }
+export type TeamChange = { action: ChangeAction; field: string; name: string; orderBefore?: number; orderAfter?: number }
 
-export type StudentChange = {
+export type MemberChange = {
   action: ChangeAction
+  field: string
+  team: string
   studentNo: string
   nameBefore?: string
   nameAfter?: string
-  teamBefore?: string
-  teamAfter?: string
-  scoresDeleted: boolean
+  judgeRemoved: boolean
 }
 
 export type RosterPreview = {
   problems: string[] | null
-  diff: { teams: TeamChange[] | null; students: StudentChange[] | null }
+  warnings: string[] | null
+  fields: { name: string; teams: number; members: number }[]
+  diff: { teams: TeamChange[] | null; members: MemberChange[] | null }
   token?: string
 }
 
@@ -66,11 +67,12 @@ export type TeamProgress = {
   fieldName: string
   teamId: number
   teamName: string
-  members: number
+  seats: number
+  judges: number
   submitted: number
 }
 
-type FieldTeam = { fieldId: number; fieldName: string; teamId: number; teamName: string; projectTitle: string }
+type FieldTeam = { fieldId: number; fieldName: string; teamId: number; teamName: string }
 
 export type TeamResult = FieldTeam & {
   average: number | null
@@ -81,7 +83,7 @@ export type TeamResult = FieldTeam & {
   tied: boolean
 }
 
-export type Submission = { name: string; submitted: number; students: number }
+export type Submission = { name: string; submitted: number; seats: number }
 
 export type Results = { teams: TeamResult[]; submissions: Submission[] }
 
@@ -96,12 +98,14 @@ export type TeamVotes = FieldTeam & {
 
 export type VoteResults = { voters: number; teams: TeamVotes[] }
 
-export type VoteOptions = {
+// 로그인·투표 화면이 같이 쓰는 공개 목록 (팀원 정보는 없음)
+export type Options = {
+  judging: Status
   voting: Status
   fields: {
     id: number
     name: string
     departments: { id: number; name: string }[]
-    teams: { id: number; name: string; projectTitle: string }[]
+    teams: { id: number; name: string }[]
   }[]
 }

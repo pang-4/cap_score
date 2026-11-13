@@ -1,4 +1,4 @@
-// Package judging은 학생의 점수 입력·제출과 관리자의 진행 현황·제출 해제·평가 초기화를 담당한다.
+// Package judging은 심사단의 점수 입력·제출과 관리자의 진행 현황·제출 해제·심사단 해제·평가 초기화를 담당한다.
 package judging
 
 import (
@@ -30,7 +30,8 @@ func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 	mux.HandleFunc("PUT /api/judging/evaluations/{teamId}", student(h.save))
 	mux.HandleFunc("POST /api/judging/submit", student(h.submit))
 	mux.HandleFunc("GET /api/admin/judging/progress", admin(h.progress))
-	mux.HandleFunc("POST /api/admin/students/{id}/unsubmit", admin(h.unsubmit))
+	mux.HandleFunc("POST /api/admin/judges/{id}/unsubmit", admin(h.unsubmit))
+	mux.HandleFunc("POST /api/admin/judges/{id}/release", admin(h.release))
 	mux.HandleFunc("POST /api/admin/judging/reset", admin(h.reset))
 }
 
@@ -76,9 +77,8 @@ func (s Scores) status() string {
 }
 
 type target struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	ProjectTitle string `json:"projectTitle"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 	Scores
 	Status string `json:"status"`
 }
@@ -87,43 +87,44 @@ type sheetResponse struct {
 	Judging   ops.Status `json:"judging"`
 	Finalized bool       `json:"finalized"`
 	Field     string     `json:"field"`
+	Team      string     `json:"team"`
 	Submitted bool       `json:"submitted"`
 	Completed int        `json:"completed"`
 	Teams     []target   `json:"teams"`
 }
 
-// sheet는 학생 본인의 평가표: 같은 분야에서 본인 팀을 뺀 팀들과 저장된 점수.
+// sheet는 심사단 본인의 평가표: 같은 분야에서 본인 팀을 뺀 팀들(팀순서대로)과 저장된 점수.
 func (h *Handler) sheet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	me := auth.SessionFrom(ctx).StudentID
+	me := auth.SessionFrom(ctx).JudgeID
 	var resp sheetResponse
 	err := h.db.QueryRow(ctx, `
-		SELECT f.name, s.submitted_at IS NOT NULL, st.judging_status, st.results_finalized
-		FROM students s
-		JOIN teams t ON t.id = s.team_id
+		SELECT f.name, t.name, j.submitted_at IS NOT NULL, st.judging_status, st.results_finalized
+		FROM judges j
+		JOIN teams t ON t.id = j.team_id
 		JOIN fields f ON f.id = t.field_id
 		CROSS JOIN system_state st
-		WHERE s.id = $1`, me).Scan(&resp.Field, &resp.Submitted, &resp.Judging, &resp.Finalized)
+		WHERE j.id = $1`, me).Scan(&resp.Field, &resp.Team, &resp.Submitted, &resp.Judging, &resp.Finalized)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 
 	rows, err := h.db.Query(ctx, `
-		SELECT t.id, t.name, t.project_title, e.creativity, e.technical, e.feasibility
-		FROM students s
-		JOIN teams mine ON mine.id = s.team_id
+		SELECT t.id, t.name, e.creativity, e.technical, e.feasibility
+		FROM judges j
+		JOIN teams mine ON mine.id = j.team_id
 		JOIN teams t ON t.field_id = mine.field_id AND t.id <> mine.id
-		LEFT JOIN evaluations e ON e.team_id = t.id AND e.student_id = s.id
-		WHERE s.id = $1
-		ORDER BY t.id`, me)
+		LEFT JOIN evaluations e ON e.team_id = t.id AND e.judge_id = j.id
+		WHERE j.id = $1
+		ORDER BY t.sort_order`, me)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 	resp.Teams, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (target, error) {
 		var t target
-		err := row.Scan(&t.ID, &t.Name, &t.ProjectTitle, &t.Creativity, &t.Technical, &t.Feasibility)
+		err := row.Scan(&t.ID, &t.Name, &t.Creativity, &t.Technical, &t.Feasibility)
 		t.Status = t.Scores.status()
 		return t, err
 	})
@@ -135,8 +136,8 @@ func (h *Handler) sheet(w http.ResponseWriter, r *http.Request) {
 	httpx.Respond(w, resp, err)
 }
 
-// lockOwnSheet는 심사가 열려 있고 아직 제출 전인지 확인하며, 같은 학생의 저장·제출이 겹치지 않게 잠근다.
-func lockOwnSheet(ctx context.Context, tx pgx.Tx, studentID int64) error {
+// lockOwnSheet는 심사가 열려 있고 아직 제출 전인지 확인하며, 같은 심사단의 저장·제출이 겹치지 않게 잠근다.
+func lockOwnSheet(ctx context.Context, tx pgx.Tx, judgeID int64) error {
 	st, err := ops.LockState(ctx, tx)
 	if err != nil {
 		return err
@@ -145,7 +146,7 @@ func lockOwnSheet(ctx context.Context, tx pgx.Tx, studentID int64) error {
 		return err
 	}
 	var submitted bool
-	if err := tx.QueryRow(ctx, `SELECT submitted_at IS NOT NULL FROM students WHERE id = $1 FOR UPDATE`, studentID).
+	if err := tx.QueryRow(ctx, `SELECT submitted_at IS NOT NULL FROM judges WHERE id = $1 FOR UPDATE`, judgeID).
 		Scan(&submitted); err != nil {
 		return err
 	}
@@ -174,28 +175,28 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 	sess := auth.SessionFrom(ctx)
 	detail := map[string]any{"teamId": teamID, "scores": scores}
 	err = h.ops.Tx(ctx, sess.Actor(), "evaluation.save", detail, func(tx pgx.Tx) error {
-		if err := lockOwnSheet(ctx, tx, sess.StudentID); err != nil {
+		if err := lockOwnSheet(ctx, tx, sess.JudgeID); err != nil {
 			return err
 		}
 		var allowed bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM students s
-				JOIN teams mine ON mine.id = s.team_id
+				SELECT 1 FROM judges j
+				JOIN teams mine ON mine.id = j.team_id
 				JOIN teams t ON t.field_id = mine.field_id AND t.id <> mine.id
-				WHERE s.id = $1 AND t.id = $2)`, sess.StudentID, teamID).Scan(&allowed); err != nil {
+				WHERE j.id = $1 AND t.id = $2)`, sess.JudgeID, teamID).Scan(&allowed); err != nil {
 			return err
 		}
 		if !allowed {
 			return httpx.Forbidden("평가할 수 없는 팀입니다.")
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO evaluations (student_id, team_id, creativity, technical, feasibility)
+			INSERT INTO evaluations (judge_id, team_id, creativity, technical, feasibility)
 			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (student_id, team_id) DO UPDATE SET
+			ON CONFLICT (judge_id, team_id) DO UPDATE SET
 				creativity = EXCLUDED.creativity, technical = EXCLUDED.technical,
 				feasibility = EXCLUDED.feasibility, updated_at = now()`,
-			sess.StudentID, teamID, scores.Creativity, scores.Technical, scores.Feasibility)
+			sess.JudgeID, teamID, scores.Creativity, scores.Technical, scores.Feasibility)
 		return err
 	})
 	httpx.Done(w, err)
@@ -205,10 +206,10 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess := auth.SessionFrom(ctx)
 	err := h.ops.Tx(ctx, sess.Actor(), "judging.submit", nil, func(tx pgx.Tx) error {
-		if err := lockOwnSheet(ctx, tx, sess.StudentID); err != nil {
+		if err := lockOwnSheet(ctx, tx, sess.JudgeID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE students SET submitted_at = now() WHERE id = $1`, sess.StudentID)
+		_, err := tx.Exec(ctx, `UPDATE judges SET submitted_at = now() WHERE id = $1`, sess.JudgeID)
 		return err
 	})
 	httpx.Done(w, err)
@@ -219,19 +220,22 @@ type teamProgress struct {
 	FieldName string `json:"fieldName"`
 	TeamID    int64  `json:"teamId"`
 	TeamName  string `json:"teamName"`
-	Members   int    `json:"members"`
-	Submitted int    `json:"submitted"`
+	Seats     int    `json:"seats"`     // 심사단 최대 인원 (팀원이 1명이면 1)
+	Judges    int    `json:"judges"`    // 로그인해서 심사단이 된 인원
+	Submitted int    `json:"submitted"` // 그중 최종 제출한 인원
 }
 
-// progress는 분야별·팀별로 몇 명이 제출했는지 보여준다 (예: 1 / 2).
+// progress는 분야별·팀별로 심사단 몇 명이 로그인·제출했는지 보여준다 (예: 심사단 2/2 · 제출 1).
 func (h *Handler) progress(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
-		SELECT f.id, f.name, t.id, t.name, count(s.id)::int, count(s.submitted_at)::int
+		SELECT f.id, f.name, t.id, t.name,
+		       LEAST((SELECT count(*) FROM members m WHERE m.team_id = t.id), 2)::int,
+		       count(j.id)::int, count(j.submitted_at)::int
 		FROM teams t
 		JOIN fields f ON f.id = t.field_id
-		LEFT JOIN students s ON s.team_id = t.id
+		LEFT JOIN judges j ON j.team_id = t.id
 		GROUP BY f.id, t.id
-		ORDER BY f.sort_order, t.id`)
+		ORDER BY f.sort_order, t.sort_order`)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -247,7 +251,7 @@ func (h *Handler) unsubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	err = h.ops.Tx(ctx, auth.SessionFrom(ctx).Actor(), "judging.unsubmit", map[string]any{"studentId": id},
+	err = h.ops.Tx(ctx, auth.SessionFrom(ctx).Actor(), "judging.unsubmit", map[string]any{"judgeId": id},
 		func(tx pgx.Tx) error {
 			st, err := ops.LockState(ctx, tx)
 			if err != nil {
@@ -256,9 +260,35 @@ func (h *Handler) unsubmit(w http.ResponseWriter, r *http.Request) {
 			if err := st.RequireJudgingOpen(); err != nil {
 				return err
 			}
-			tag, err := tx.Exec(ctx, `UPDATE students SET submitted_at = NULL WHERE id = $1 AND submitted_at IS NOT NULL`, id)
+			tag, err := tx.Exec(ctx, `UPDATE judges SET submitted_at = NULL WHERE id = $1 AND submitted_at IS NOT NULL`, id)
 			if err == nil && tag.RowsAffected() == 0 {
-				return httpx.Conflict("제출하지 않은 학생입니다.")
+				return httpx.Conflict("제출하지 않은 심사단입니다.")
+			}
+			return err
+		})
+	httpx.Done(w, err)
+}
+
+// release는 잘못 로그인한 심사단을 풀어준다: 자리와 그 사람이 입력한 점수를 지워, 다른 팀원이 로그인할 수 있게 한다.
+func (h *Handler) release(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathID(r, "id")
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	err = h.ops.BackupTx(ctx, auth.SessionFrom(ctx).Actor(), "judge.release", map[string]any{"judgeId": id},
+		func(tx pgx.Tx) error {
+			st, err := ops.LockState(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := st.RequireNotFinalized(); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `DELETE FROM judges WHERE id = $1`, id) // 점수·로그인 세션도 함께 삭제 (CASCADE)
+			if err == nil && tag.RowsAffected() == 0 {
+				return httpx.NotFound("이미 해제된 심사단입니다.")
 			}
 			return err
 		})
@@ -266,10 +296,10 @@ func (h *Handler) unsubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 type resetRequest struct {
-	StudentID *int64 `json:"studentId"` // 없으면 전체 초기화
+	JudgeID *int64 `json:"judgeId"` // 없으면 전체 초기화
 }
 
-// reset은 평가를 초기화한다 (한 학생 또는 전체). 두 번 확인은 화면에서, 백업은 여기서 한다.
+// reset은 평가를 초기화한다 (심사단 한 명 또는 전체). 심사단 자리는 그대로 둔다. 두 번 확인은 화면에서, 백업은 여기서 한다.
 func (h *Handler) reset(w http.ResponseWriter, r *http.Request) {
 	var req resetRequest
 	if !httpx.ReadJSON(w, r, &req) {
@@ -284,12 +314,12 @@ func (h *Handler) reset(w http.ResponseWriter, r *http.Request) {
 		if err := st.RequireNotFinalized(); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM evaluations WHERE $1::bigint IS NULL OR student_id = $1`, req.StudentID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM evaluations WHERE $1::bigint IS NULL OR judge_id = $1`, req.JudgeID); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE students SET submitted_at = NULL WHERE $1::bigint IS NULL OR id = $1`, req.StudentID)
-		if err == nil && req.StudentID != nil && tag.RowsAffected() == 0 {
-			return httpx.NotFound("없는 학생입니다.")
+		tag, err := tx.Exec(ctx, `UPDATE judges SET submitted_at = NULL WHERE $1::bigint IS NULL OR id = $1`, req.JudgeID)
+		if err == nil && req.JudgeID != nil && tag.RowsAffected() == 0 {
+			return httpx.NotFound("없는 심사단입니다.")
 		}
 		return err
 	})

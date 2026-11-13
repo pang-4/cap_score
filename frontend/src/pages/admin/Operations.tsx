@@ -29,38 +29,47 @@ export function Operations() {
       <div className="grid-2">
         <Card title={<>학생 심사 <Badge tone={statusTone[s.judging]}>{statusLabel[s.judging]}</Badge></>}>
           <div className="row">
-            <Button disabled={s.judging !== 'ready'} busy={action.busy}
-              onClick={() => run('/admin/judging/open', undefined, '심사를 시작할까요? 학생들이 점수를 입력할 수 있게 됩니다.')}>심사 시작</Button>
+            <Button disabled={s.judging === 'open' || s.finalized} busy={action.busy}
+              onClick={() => run('/admin/judging/open', undefined, s.judging === 'closed'
+                ? '종료한 심사를 다시 시작할까요? 학생들이 다시 점수를 입력·제출할 수 있게 됩니다.'
+                : '심사를 시작할까요? 학생들이 점수를 입력할 수 있게 됩니다.')}>
+              {s.judging === 'closed' ? '심사 다시 시작' : '심사 시작'}
+            </Button>
             <Button variant="danger" disabled={s.judging !== 'open'} busy={action.busy}
               onClick={() => run('/admin/judging/close', undefined, '심사를 종료할까요? 종료하면 더 이상 점수를 입력·수정·제출할 수 없습니다.')}>심사 종료</Button>
           </div>
         </Card>
         <Card title={<>온라인 투표 <Badge tone={statusTone[s.voting]}>{statusLabel[s.voting]}</Badge></>}>
           <div className="row">
-            <Button disabled={s.voting !== 'ready'} busy={action.busy}
-              onClick={() => run('/admin/voting/open', undefined, '온라인 투표를 시작할까요?')}>투표 시작</Button>
+            <Button disabled={s.voting === 'open'} busy={action.busy}
+              onClick={() => run('/admin/voting/open', undefined, s.voting === 'closed'
+                ? '종료한 온라인 투표를 다시 시작할까요? 이미 투표한 학번은 그대로 다시 투표할 수 없습니다.'
+                : '온라인 투표를 시작할까요?')}>
+              {s.voting === 'closed' ? '투표 다시 시작' : '투표 시작'}
+            </Button>
             <Button variant="danger" disabled={s.voting !== 'open'} busy={action.busy}
               onClick={() => run('/admin/voting/close', undefined, '온라인 투표를 종료할까요? 종료하면 더 이상 투표할 수 없습니다.')}>투표 종료</Button>
           </div>
         </Card>
       </div>
 
-      <Card title="진행 현황 (팀별 제출 인원)" actions={<Button variant="ghost" onClick={progress.reload}>새로 고침</Button>}>
+      <Card title="진행 현황 (팀별 심사단 제출 인원)" actions={<Button variant="ghost" onClick={progress.reload}>새로 고침</Button>}>
         {progress.data ? (
           <div className="stack">
             {groupByField(progress.data).map((field) => {
               const submitted = field.rows.reduce((n, t) => n + t.submitted, 0)
-              const members = field.rows.reduce((n, t) => n + t.members, 0)
+              const seats = field.rows.reduce((n, t) => n + t.seats, 0)
               return (
                 <div key={field.id} className="progress-field">
                   <div className="progress-field__head">
                     <strong>{field.name}</strong>
-                    <Progress value={submitted} max={members} label={`${submitted} / ${members}명 제출`} />
+                    <Progress value={submitted} max={seats} label={`${submitted} / ${seats}명 제출`} />
                   </div>
                   <div className="chips">
                     {field.rows.map((t) => (
-                      <span key={t.teamId} className={t.submitted === t.members && t.members > 0 ? 'chip chip--done' : 'chip'}>
-                        {t.teamName} {t.submitted}/{t.members}
+                      <span key={t.teamId} className={t.submitted === t.seats && t.seats > 0 ? 'chip chip--done' : 'chip'}
+                        title={`심사단 ${t.judges}/${t.seats}명 로그인, ${t.submitted}명 제출`}>
+                        {t.teamName} {t.submitted}/{t.seats}
                       </span>
                     ))}
                   </div>

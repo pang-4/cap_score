@@ -134,6 +134,8 @@ ul, ol { margin: 0; padding-left: 1.2rem; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field__label { font-weight: 600; font-size: 0.92rem; }
 .field__hint { color: var(--muted); font-size: 0.8rem; }
+.field__error { color: var(--danger); font-size: 0.8rem; font-weight: 600; }
+.input--error { border-color: var(--danger); }
 .input {
   width: 100%;
   min-height: 48px;
@@ -147,6 +149,27 @@ ul, ol { margin: 0; padding-left: 1.2rem; }
 .input:focus { outline: 2px solid var(--primary); outline-offset: 1px; border-color: transparent; }
 .input:disabled { background: var(--surface-2); color: var(--muted); }
 input[type="file"].input { flex: 1; min-width: 0; padding: 10px; }
+
+/* 선택 칸: 손가락으로 누르기 쉽게 크게, 화살표는 직접 그림 (CSP 때문에 data: 이미지 대신 글자) */
+.select { position: relative; display: block; }
+.select .input {
+  min-height: 60px;
+  padding: 14px 48px 14px 16px;
+  font-size: 1.15rem;
+  font-weight: 600;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+.select .input:disabled { cursor: not-allowed; }
+.select::after {
+  content: "▾";
+  position: absolute; right: 16px; top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 1.3rem;
+  pointer-events: none;
+}
 
 /* 버튼 */
 .btn {
@@ -248,7 +271,10 @@ input[type="file"].input { flex: 1; min-width: 0; padding: 10px; }
 .roster__badges { display: flex; gap: 4px; }
 .roster__actions { display: flex; flex-wrap: wrap; width: 100%; }
 .roster__actions .btn { min-height: 34px; font-size: 0.85rem; }
-.roster__editor { padding: 10px 0; border-top: 1px dashed var(--border); }
+.roster__student--judge > span:first-child { font-weight: 700; }
+.admin-link { margin-top: 28px; }
+.admin-link a { color: var(--muted); }
+details summary { cursor: pointer; color: var(--primary); font-weight: 600; margin-bottom: 8px; }
 
 .progress-field { display: flex; flex-direction: column; gap: 8px; }
 .progress-field__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
@@ -276,3 +302,10 @@ input[type="file"].input { flex: 1; min-width: 0; padding: 10px; }
 .vote-bar { position: relative; display: inline-flex; justify-content: flex-end; min-width: 64px; }
 .vote-bar__fill { position: absolute; left: 0; top: 50%; height: 6px; transform: translateY(-50%); border-radius: 999px; background: var(--primary-soft); }
 .vote-bar__value { position: relative; font-weight: 700; }
+
+/* 체크박스 */
+.checkbox { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px 4px 8px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; font-weight: 600; }
+.checkbox input { width: 20px; height: 20px; accent-color: var(--primary); }
+.checkbox:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.export-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--surface-2); }
+.export-box__label { font-size: 0.85rem; color: var(--muted); font-weight: 700; }

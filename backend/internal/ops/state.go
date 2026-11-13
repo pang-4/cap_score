@@ -69,18 +69,19 @@ type Transition struct {
 }
 
 var (
+	// 시작은 시작 전이거나 종료된 상태(잘못 종료한 경우 다시 시작)에서 가능하다. 결과가 확정되면 다시 열 수 없다.
 	JudgingOpen = Transition{"judging.open",
-		`UPDATE system_state SET judging_status = 'open', judging_opened_at = now()
-		 WHERE judging_status = 'ready'`,
-		"심사는 시작 전 상태에서만 시작할 수 있습니다."}
+		`UPDATE system_state SET judging_status = 'open', judging_opened_at = now(), judging_closed_at = NULL
+		 WHERE judging_status <> 'open' AND NOT results_finalized`,
+		"이미 진행 중이거나, 결과가 확정되어 심사를 시작할 수 없습니다."}
 	JudgingClose = Transition{"judging.close",
 		`UPDATE system_state SET judging_status = 'closed', judging_closed_at = now()
 		 WHERE judging_status = 'open'`,
 		"진행 중인 심사만 종료할 수 있습니다."}
 	VotingOpen = Transition{"voting.open",
-		`UPDATE system_state SET voting_status = 'open', voting_opened_at = now()
-		 WHERE voting_status = 'ready'`,
-		"투표는 시작 전 상태에서만 시작할 수 있습니다."}
+		`UPDATE system_state SET voting_status = 'open', voting_opened_at = now(), voting_closed_at = NULL
+		 WHERE voting_status <> 'open'`,
+		"이미 진행 중인 투표입니다."}
 	VotingClose = Transition{"voting.close",
 		`UPDATE system_state SET voting_status = 'closed', voting_closed_at = now()
 		 WHERE voting_status = 'open'`,

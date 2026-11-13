@@ -26,46 +26,47 @@ func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 }
 
 type TeamResult struct {
-	FieldID      int64    `json:"fieldId"`
-	FieldName    string   `json:"fieldName"`
-	TeamID       int64    `json:"teamId"`
-	TeamName     string   `json:"teamName"`
-	ProjectTitle string   `json:"projectTitle"`
-	Average      *float64 `json:"average"` // 유효 평가가 없으면 null
-	Total        int64    `json:"total"`
-	Count        int64    `json:"count"`
-	MaxCount     int64    `json:"maxCount"` // 같은 분야 다른 팀 학생 수 (보통 38)
-	Rank         int64    `json:"rank"`
-	Tied         bool     `json:"tied"` // 공동 순위
+	FieldID   int64    `json:"fieldId"`
+	FieldName string   `json:"fieldName"`
+	TeamID    int64    `json:"teamId"`
+	TeamName  string   `json:"teamName"`
+	Average   *float64 `json:"average"` // 유효 평가가 없으면 null
+	Total     int64    `json:"total"`
+	Count     int64    `json:"count"`
+	MaxCount  int64    `json:"maxCount"` // 같은 분야 다른 팀의 심사단 자리 수
+	Rank      int64    `json:"rank"`
+	Tied      bool     `json:"tied"` // 공동 순위
 }
 
-// 유효 평가 = 제출한 학생의 평가 중 세 항목이 모두 입력된 것(total이 있음).
+// 심사단 자리 수 = 팀원 수와 2 중 작은 값 (팀원이 1명이면 1자리).
+const seatsSQL = `SELECT t.id AS team_id, t.field_id, LEAST(count(m.id), 2) AS n
+	FROM teams t LEFT JOIN members m ON m.team_id = t.id GROUP BY t.id`
+
+// 유효 평가 = 제출한 심사단의 평가 중 세 항목이 모두 입력된 것(total이 있음).
 // 순위 = 분야별 평균 → 누적 총점. 둘 다 같으면 같은 순위(공동).
 const resultsSQL = `
 WITH valid AS (
 	SELECT e.team_id, e.total
-	FROM evaluations e JOIN students s ON s.id = e.student_id
-	WHERE s.submitted_at IS NOT NULL AND e.total IS NOT NULL
+	FROM evaluations e JOIN judges j ON j.id = e.judge_id
+	WHERE j.submitted_at IS NOT NULL AND e.total IS NOT NULL
 ), scored AS (
 	SELECT team_id, avg(total)::float8 AS average, sum(total) AS total, count(*) AS cnt
 	FROM valid GROUP BY team_id
-), members AS (
-	SELECT t.id AS team_id, t.field_id, count(s.id) AS n
-	FROM teams t LEFT JOIN students s ON s.team_id = t.id GROUP BY t.id
+), seats AS (` + seatsSQL + `
 ), ranked AS (
-	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.project_title,
+	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.sort_order AS team_order,
 	       sc.average, COALESCE(sc.total, 0) AS total, COALESCE(sc.cnt, 0) AS cnt,
-	       sum(m.n) OVER (PARTITION BY f.id) - m.n AS max_cnt,
+	       sum(se.n) OVER (PARTITION BY f.id) - se.n AS max_cnt,
 	       rank() OVER (PARTITION BY f.id ORDER BY sc.average DESC NULLS LAST, COALESCE(sc.total, 0) DESC) AS rnk
 	FROM teams t
 	JOIN fields f ON f.id = t.field_id
-	JOIN members m ON m.team_id = t.id
+	JOIN seats se ON se.team_id = t.id
 	LEFT JOIN scored sc ON sc.team_id = t.id
 )
-SELECT field_id, field_name, team_id, team_name, project_title, average, total, cnt, max_cnt::bigint, rnk,
+SELECT field_id, field_name, team_id, team_name, average, total, cnt, max_cnt::bigint, rnk,
        count(*) OVER (PARTITION BY field_id, rnk) > 1
 FROM ranked
-ORDER BY sort_order, rnk, team_id`
+ORDER BY sort_order, rnk, team_order`
 
 func (h *Handler) load(ctx context.Context) ([]TeamResult, error) {
 	rows, err := h.db.Query(ctx, resultsSQL)
@@ -75,21 +76,22 @@ func (h *Handler) load(ctx context.Context) ([]TeamResult, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[TeamResult])
 }
 
-// Submission은 분야별 최종 제출 건수 (제출한 학생 수 / 등록된 학생 수).
+// Submission은 분야별 최종 제출 건수 (제출한 심사단 수 / 심사단 자리 수).
 type Submission struct {
 	Name      string `json:"name"`
 	Submitted int64  `json:"submitted"`
-	Students  int64  `json:"students"`
+	Seats     int64  `json:"seats"`
 }
 
 // submissions는 분야별 제출 건수와 맨 끝에 전체 합계를 돌려준다.
 func (h *Handler) submissions(ctx context.Context) ([]Submission, error) {
 	rows, err := h.db.Query(ctx, `
-		SELECT f.name, count(s.submitted_at), count(s.id)
-		FROM fields f
-		LEFT JOIN teams t ON t.field_id = f.id
-		LEFT JOIN students s ON s.team_id = t.id
-		GROUP BY f.id ORDER BY f.sort_order`)
+		WITH seats AS (`+seatsSQL+`)
+		SELECT f.name,
+		       (SELECT count(*) FROM judges j JOIN teams t ON t.id = j.team_id
+		        WHERE t.field_id = f.id AND j.submitted_at IS NOT NULL),
+		       COALESCE((SELECT sum(n) FROM seats WHERE seats.field_id = f.id), 0)::bigint
+		FROM fields f ORDER BY f.sort_order`)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +99,7 @@ func (h *Handler) submissions(ctx context.Context) ([]Submission, error) {
 	total := Submission{Name: "전체"}
 	for _, f := range list {
 		total.Submitted += f.Submitted
-		total.Students += f.Students
+		total.Seats += f.Seats
 	}
 	return append(list, total), err
 }
@@ -122,9 +124,9 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 		return nil, err
 	}
 	b := export.NewBook("학생 심사 결과")
-	sum := b.Sheet("제출 건수", "분야", "제출", "등록 학생")
+	sum := b.Sheet("제출 건수", "분야", "제출", "심사단 자리")
 	for _, f := range subs {
-		sum.Add(f.Name, f.Submitted, f.Students)
+		sum.Add(f.Name, f.Submitted, f.Seats)
 	}
 	for _, t := range teams {
 		rank := fmt.Sprint(t.Rank)
@@ -135,8 +137,8 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 		if t.Average != nil {
 			avg = fmt.Sprintf("%.2f", *t.Average)
 		}
-		b.Sheet(t.FieldName, "순위", "팀", "작품 이름", "평균", "누적 총점", "평가 인원").
-			Add(rank, t.TeamName, t.ProjectTitle, avg, t.Total, fmt.Sprintf("%d / %d", t.Count, t.MaxCount))
+		b.Sheet(t.FieldName, "순위", "팀", "평균", "누적 총점", "평가 인원").
+			Add(rank, t.TeamName, avg, t.Total, fmt.Sprintf("%d / %d", t.Count, t.MaxCount))
 	}
 	return b, nil
 }

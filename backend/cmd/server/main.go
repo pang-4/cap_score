@@ -81,12 +81,12 @@ func newHandler(ctx context.Context, db *pgxpool.Pool, cfg config.Config) (http.
 		return nil, err
 	}
 	runner := ops.NewRunner(db, cfg.DatabaseURL, cfg.BackupDir)
-	authH := auth.NewHandler(db, hasher)
+	authH := auth.NewHandler(db, runner, hasher)
 
 	mux := http.NewServeMux()
 	authH.Routes(mux)
 	admin.NewHandler(db, runner).Routes(mux, authH)
-	roster.NewHandler(db, runner, hasher).Routes(mux, authH)
+	roster.NewHandler(db, runner).Routes(mux, authH)
 	judging.NewHandler(db, runner).Routes(mux, authH)
 	results.NewHandler(db).Routes(mux, authH)
 	voting.NewHandler(db, runner).Routes(mux, authH)

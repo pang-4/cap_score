@@ -21,30 +21,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
   }, [navigate])
 
+  // start는 로그인 응답의 토큰을 기억하고 로그인 상태를 만든다.
+  const start = async (path: string, body: unknown) => {
+    const { token, ...next } = await api.send<Session & { token: string }>('POST', path, body)
+    setToken(token)
+    setSession(next)
+    return next
+  }
+
   const value: AuthValue = {
     session,
-    login: async (username, password) => {
-      const res = await api.send<Session & { token: string }>('POST', '/auth/login', { username, password })
-      setToken(res.token)
-      const next = { role: res.role, name: res.name, mustChangePassword: res.mustChangePassword }
-      setSession(next)
-      return next
-    },
+    adminLogin: (username, password) => start('/auth/login', { username, password }),
+    judgeLogin: (teamId, studentNo, name) => start('/auth/judge', { teamId, studentNo, name }),
     logout: () => {
       api.send('POST', '/auth/logout').catch(() => {})
       clear()
       navigate('/', { replace: true })
     },
-    passwordChanged: () => setSession((s) => s && { ...s, mustChangePassword: false }),
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
-// Guard는 역할이 맞지 않으면 로그인 화면으로, 비밀번호 변경이 필요하면 변경 화면으로 보낸다.
-export function Guard({ role, allowMustChange = false, children }: { role: Role; allowMustChange?: boolean; children: ReactNode }) {
+// Guard는 역할이 맞지 않으면 그 역할의 로그인 화면으로 보낸다.
+export function Guard({ role, children }: { role: Role; children: ReactNode }) {
   const { session } = useAuth()
-  if (!session || session.role !== role) return <Navigate to="/login" replace />
-  if (session.mustChangePassword && !allowMustChange) return <Navigate to="/judge/password" replace />
+  if (!session || session.role !== role) return <Navigate to={role === 'admin' ? '/admin/login' : '/login'} replace />
   return children
 }

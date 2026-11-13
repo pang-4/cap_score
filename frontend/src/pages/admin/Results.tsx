@@ -35,18 +35,18 @@ export function Results() {
           {r.submissions.map((f) => (
             <div key={f.name} className="summary__item">
               <span className="muted small">{f.name} 제출 건수</span>
-              <Progress value={f.submitted} max={f.students} label={`${f.submitted} / ${f.students}명`} />
+              <Progress value={f.submitted} max={f.seats} label={`${f.submitted} / ${f.seats}명`} />
             </div>
           ))}
         </div>
-        <p className="muted small">평균은 제출된 평가 중 세 항목을 모두 입력한 것만 계산합니다. 순위: 평균 → 누적 총점, 둘 다 같으면 공동 순위.</p>
+        <p className="muted small">제출 건수 = 최종 제출한 심사단 / 심사단 자리(팀당 최대 2명). 평균은 제출된 평가 중 세 항목을 모두 입력한 것만 계산합니다. 순위: 평균 → 누적 총점, 둘 다 같으면 공동 순위.</p>
       </Card>
 
       {groupByField(r.teams).map((field) => (
         <Card key={field.id} title={field.name}>
           <Table rows={field.rows} rowKey={(t) => t.teamId} rowClass={(t) => (t.tied ? 'row--tied' : '')} columns={[
             { header: '순위', cell: (t) => rankLabel(t.rank, t.tied) },
-            { header: '작품', cell: (t) => <><strong>{t.projectTitle}</strong><br /><span className="muted small">{t.teamName}</span></> },
+            { header: '팀', cell: (t) => <strong>{t.teamName}</strong> },
             { header: '평균', align: 'right', cell: (t) => (t.average === null ? '-' : t.average.toFixed(2)) },
             { header: '누적 총점', align: 'right', cell: (t) => t.total },
             { header: '평가 인원', align: 'right', cell: (t) => `${t.count} / ${t.maxCount}` },

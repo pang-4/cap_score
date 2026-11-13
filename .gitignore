@@ -25,3 +25,9 @@ backups/
 
 # 로컬 진행 메모
 진행사항.md
+
+# 개인정보가 든 명단 파일은 올리지 않음
+*.xlsx
+
+# Go 빌드 결과물
+/backend/server

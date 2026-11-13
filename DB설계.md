@@ -5,51 +5,54 @@
 ## 테이블 한눈에 보기
 
 ```
-fields (분야 4개)
-  └─ teams (팀 80개)
-       └─ students (심사자 160명) ── sessions (로그인)
-            └─ evaluations (학생 × 대상팀 점수, 최대 3,040행)
+fields (학부 4개) ─ departments (학과)
+  └─ teams (팀, 엑셀 팀순서)
+       └─ members (팀원 명단 — 한 학번이 여러 팀에 있을 수 있음)
+            └─ judges (심사단: 로그인한 팀원, 팀당 1·2번 자리) ── sessions (로그인)
+                 └─ evaluations (심사단 × 대상팀 점수)
 
 admins (관리자 1명)        system_state (심사·투표·결과 확정 상태, 1행)
-fields └─ departments (학부별 학과)
 votes (온라인 투표, 학번 1개당 1건) └─ vote_choices (학부 4 × 1·2·3위 = 12행/투표)
 audit_logs (이력)          backups (백업 기록)
 ```
 
 ## 테이블별 설명
 
-### fields — 분야
+### fields — 학부
 | 열 | 설명 |
 |---|---|
-| id, name, sort_order | SMART(1), AI·SW(2), HUMAN(3), ART(4) — 스키마 생성 시 미리 들어감 |
+| id, name, sort_order | SMART(1), AI·SW(2), HUMAN(3), ART(4) — 스키마 생성 시 미리 들어감 (엑셀의 `AI.SW`도 AI·SW로 인식) |
 
 ### teams — 팀
 | 열 | 설명 |
 |---|---|
-| field_id | 소속 분야 |
-| name | 팀 이름 (같은 분야 안에서 중복 불가) |
-| project_title | 작품 이름 |
+| field_id | 소속 학부 |
+| name | 팀명 (같은 학부 안에서 중복 불가) |
+| sort_order | 엑셀의 팀순서 (화면·결과 모두 이 순서) |
 
-### students — 학생 심사자
+### members — 팀원 명단
 | 열 | 설명 |
 |---|---|
-| student_no | 학번 = 로그인 아이디 (전체에서 중복 불가) |
-| name | 성명 |
-| team_id | 소속 팀 → 소속 분야도 여기서 결정 |
-| password_hash | 비밀번호 해시 (초기 `1111`) |
-| must_change_password | true면 로그인 후 비밀번호 변경 화면으로 보냄. 비밀번호 초기화 시 다시 true |
-| submitted_at | 최종 제출 시각. 비어 있으면 미제출. 관리자 제출 해제 = 이 값을 비움 |
+| team_id, student_no, name | 엑셀 한 줄 = 한 행. 같은 팀 안에서만 학번 중복 불가 (여러 팀 소속 가능) |
+
+### judges — 심사단 (로그인하는 순간 생성)
+| 열 | 설명 |
+|---|---|
+| member_id, team_id, student_no | 어느 팀의 어느 팀원인지 (명단에 실제로 있는 팀원만 가능 — FK) |
+| slot | 1 또는 2. **UNIQUE (team_id, slot)** → 동시에 로그인해도 팀당 최대 2명 |
+| student_no | **UNIQUE** → 한 사람은 한 팀에서만 심사단 |
+| submitted_at | 최종 제출 시각. 관리자 제출 해제 = 이 값을 비움 |
+
+- 로그인: 팀 행을 잠그고 빈 자리(1 → 2)에 넣음. 자리가 없으면 "이미 2명의 심사단이 심사를 하는 중입니다."
+- 심사단 해제: 행 삭제 → 점수·로그인 세션도 함께 삭제 (CASCADE)
+- 명단 재업로드로 심사단인 팀원이 빠지면 심사단·점수도 함께 삭제 (미리보기에 표시)
 
 ### evaluations — 평가 점수
 | 열 | 설명 |
 |---|---|
-| (student_id, team_id) | 기본키 → 학생 1명이 같은 팀에 점수 1건만 (중복 기록 방지) |
+| (judge_id, team_id) | 기본키 → 심사단 1명이 같은 팀에 점수 1건만 |
 | creativity / technical / feasibility | 각각 20~40 / 20~40 / 10~20, **빈칸 허용** |
 | total | 세 항목 합. 하나라도 비면 자동으로 빈칸 → **유효 평가 판별에 사용** |
-
-- 저장 = 이 행을 넣거나 덮어씀
-- 학생 삭제·교체 시 그 학생의 점수는 함께 삭제 (기능명세 4.1)
-- 본인 팀 평가 금지, 같은 분야 여부는 백엔드에서 검사
 
 ### admins — 관리자
 - `admin` 1명. 서버가 처음 실행될 때 `.env`의 `ADMIN_PASSWORD`를 해시로 바꿔 넣음 (SQL 파일·저장소에 비밀번호를 적지 않기 위해)
@@ -62,7 +65,7 @@ audit_logs (이력)          backups (백업 기록)
 | results_finalized | 결과 확정 여부. true면 점수 변경·평가 초기화·명단 수정을 모두 막음 |
 
 ### sessions — 로그인
-- 로그인할 때 임의 토큰을 발급하고 DB에는 해시만 저장
+- 관리자(admin_id) 또는 심사단(judge_id) 중 하나. 임의 토큰을 발급하고 DB에는 해시만 저장
 - "로그인 유지 없음": 토큰은 브라우저 메모리에만 두어 새로고침·창 닫기 시 사라짐
 - 만료: 로그인 후 7시간 (`expires_at = created_at + 7시간`)
 
@@ -97,10 +100,10 @@ audit_logs (이력)          backups (백업 기록)
 SELECT e.team_id,
        avg(e.total)        AS 평균,
        sum(e.total)        AS 누적총점,
-       count(e.total)      AS 평가인원     -- / 38
+       count(e.total)      AS 평가인원     -- / 같은 학부 다른 팀의 심사단 자리 수
 FROM evaluations e
-JOIN students s ON s.id = e.student_id
-WHERE s.submitted_at IS NOT NULL
+JOIN judges j ON j.id = e.judge_id
+WHERE j.submitted_at IS NOT NULL
   AND e.total IS NOT NULL
 GROUP BY e.team_id;
 ```

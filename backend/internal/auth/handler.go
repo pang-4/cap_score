@@ -1,4 +1,4 @@
-// Package auth는 로그인, 로그아웃, 비밀번호 변경과 접근 권한 검사를 담당한다.
+// Package auth는 로그인(관리자 비밀번호 / 학생 심사단 학부·팀·이름·학번), 로그아웃, 접근 권한 검사를 담당한다.
 package auth
 
 import (
@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simsa/internal/httpx"
+	"simsa/internal/ops"
 )
 
 const (
@@ -19,22 +20,29 @@ const (
 	adminID       = 1
 )
 
+var (
+	errTeamFull  = httpx.Conflict("이미 2명의 심사단이 심사를 하는 중입니다.")
+	errOtherTeam = httpx.Conflict("이미 다른 팀 소속으로 심사를 진행했습니다.")
+	errNotMember = &httpx.Problem{Status: http.StatusUnauthorized, Msg: "명단에서 찾을 수 없습니다. 학부·팀·이름·학번을 다시 확인하세요."}
+)
+
 type Handler struct {
 	db       *pgxpool.Pool
+	ops      *ops.Runner
 	hasher   *Hasher
 	sessions *sessionStore
 	limiter  *loginLimiter
 }
 
-func NewHandler(db *pgxpool.Pool, hasher *Hasher) *Handler {
-	return &Handler{db: db, hasher: hasher, sessions: &sessionStore{db: db}, limiter: newLoginLimiter()}
+func NewHandler(db *pgxpool.Pool, runner *ops.Runner, hasher *Hasher) *Handler {
+	return &Handler{db: db, ops: runner, hasher: hasher, sessions: &sessionStore{db: db}, limiter: newLoginLimiter()}
 }
 
 func (h *Handler) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/auth/login", h.login)
-	mux.HandleFunc("POST /api/auth/logout", h.withSession(h.logout, true))
-	mux.HandleFunc("GET /api/auth/me", h.withSession(h.me, true))
-	mux.HandleFunc("POST /api/auth/password", h.withSession(h.changePassword, true, RoleStudent))
+	mux.HandleFunc("POST /api/auth/login", h.adminLogin)
+	mux.HandleFunc("POST /api/auth/judge", h.judgeLogin)
+	mux.HandleFunc("POST /api/auth/logout", h.Require(h.logout))
+	mux.HandleFunc("GET /api/auth/me", h.Require(h.me))
 }
 
 // EnsureAdmin은 .env의 관리자 비밀번호가 DB에 해시로 들어 있도록 맞춘다.
@@ -58,164 +66,161 @@ func EnsureAdmin(ctx context.Context, db *pgxpool.Pool, hasher *Hasher, password
 	return err
 }
 
-type account struct {
-	role               Role
-	id                 int64
-	name               string
-	passwordHash       string
-	mustChangePassword bool
+type sessionResponse struct {
+	Token string `json:"token,omitempty"`
+	Role  Role   `json:"role"`
+	Name  string `json:"name"`
+	Team  string `json:"team,omitempty"`
 }
 
-// findAccount는 아이디가 admin이면 관리자, 아니면 학번으로 학생을 찾는다.
-// 계정이 없으면 found=false, err=nil을 돌려준다.
-func (h *Handler) findAccount(ctx context.Context, username string) (acc account, found bool, err error) {
-	if username == AdminUsername {
-		acc = account{role: RoleAdmin, name: "관리자"}
-		err = h.db.QueryRow(ctx, `SELECT id, password_hash FROM admins WHERE username = $1`, username).
-			Scan(&acc.id, &acc.passwordHash)
-	} else {
-		acc = account{role: RoleStudent}
-		err = h.db.QueryRow(ctx, `
-			SELECT id, name, password_hash, must_change_password FROM students WHERE student_no = $1`, username).
-			Scan(&acc.id, &acc.name, &acc.passwordHash, &acc.mustChangePassword)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return account{}, false, nil
-	}
-	return acc, err == nil, err
-}
-
-type loginRequest struct {
+type adminLoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
 
-type sessionResponse struct {
-	Token              string `json:"token,omitempty"`
-	Role               Role   `json:"role"`
-	Name               string `json:"name"`
-	MustChangePassword bool   `json:"mustChangePassword"`
-}
-
-func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
-	var req loginRequest
+func (h *Handler) adminLogin(w http.ResponseWriter, r *http.Request) {
+	var req adminLoginRequest
 	if !httpx.ReadJSON(w, r, &req) {
 		return
 	}
-	username := strings.TrimSpace(req.Username)
-	if h.limiter.Locked(username) {
+	ctx := r.Context()
+	if h.limiter.Locked(AdminUsername) {
 		httpx.Error(w, http.StatusTooManyRequests, "로그인 실패가 반복되어 1분 동안 잠겼습니다. 잠시 후 다시 시도하세요.")
 		return
 	}
 
-	acc, found, err := h.findAccount(r.Context(), username)
-	if err != nil {
-		httpx.Internal(w, err)
-		return
+	// 아이디가 틀려도 같은 시간이 걸리도록 빈 해시로 비교한다.
+	var hash string
+	if strings.TrimSpace(req.Username) == AdminUsername {
+		if err := h.db.QueryRow(ctx, `SELECT password_hash FROM admins WHERE id = $1`, adminID).Scan(&hash); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
 	}
-	ok, err := h.hasher.Verify(r.Context(), acc.passwordHash, req.Password)
+	ok, err := h.hasher.Verify(ctx, hash, req.Password)
 	if err != nil {
-		httpx.Internal(w, err)
+		httpx.Fail(w, err)
 		return
 	}
 	if !ok {
-		if found {
-			h.limiter.Fail(username)
-		}
+		h.limiter.Fail(AdminUsername)
 		httpx.Error(w, http.StatusUnauthorized, "아이디 또는 비밀번호가 올바르지 않습니다.")
 		return
 	}
-	h.limiter.Reset(username)
+	h.limiter.Reset(AdminUsername)
+	h.cleanExpired(ctx)
 
-	if err := h.sessions.DeleteExpired(r.Context()); err != nil {
-		log.Printf("만료 세션 정리 실패: %v", err)
-	}
-	token, err := h.sessions.Create(r.Context(), acc)
-	if err != nil {
-		httpx.Internal(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, sessionResponse{
-		Token: token, Role: acc.role, Name: acc.name, MustChangePassword: acc.mustChangePassword,
-	})
+	id := int16(adminID)
+	token, err := h.sessions.Create(ctx, h.db, RoleAdmin, nil, &id)
+	httpx.Respond(w, sessionResponse{Token: token, Role: RoleAdmin, Name: "관리자"}, err)
 }
 
-func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
-	if err := h.sessions.Delete(r.Context(), SessionFrom(r.Context())); err != nil {
-		httpx.Internal(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+type judgeLoginRequest struct {
+	TeamID    int64  `json:"teamId"`
+	StudentNo string `json:"studentNo"`
+	Name      string `json:"name"`
 }
 
-func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	sess := SessionFrom(r.Context())
-	httpx.WriteJSON(w, http.StatusOK, sessionResponse{
-		Role: sess.Role, Name: sess.Name, MustChangePassword: sess.MustChangePassword,
-	})
-}
-
-type passwordRequest struct {
-	Current string `json:"current"`
-	New     string `json:"new"`
-	Confirm string `json:"confirm"`
-}
-
-func validateNewPassword(req passwordRequest) string {
-	switch {
-	case req.New == "":
-		return "새 비밀번호를 입력하세요."
-	case len(req.New) > maxPasswordLen:
-		return "비밀번호가 너무 깁니다."
-	case req.New == InitialPassword:
-		return "초기 비밀번호(1111)는 사용할 수 없습니다."
-	case req.New != req.Confirm:
-		return "새 비밀번호와 확인 값이 다릅니다."
-	}
-	return ""
-}
-
-func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
-	var req passwordRequest
+// judgeLogin은 명단과 맞는 팀원을 그 팀의 심사단으로 로그인시킨다 (로그인하는 순간 심사단 자리 확보).
+func (h *Handler) judgeLogin(w http.ResponseWriter, r *http.Request) {
+	var req judgeLoginRequest
 	if !httpx.ReadJSON(w, r, &req) {
 		return
 	}
-	if msg := validateNewPassword(req); msg != "" {
-		httpx.Error(w, http.StatusBadRequest, msg)
+	req.StudentNo, req.Name = strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Name)
+	if req.TeamID <= 0 || req.StudentNo == "" || req.Name == "" {
+		httpx.Error(w, http.StatusBadRequest, "학부, 팀, 이름, 학번을 모두 입력하세요.")
 		return
 	}
 
 	ctx := r.Context()
-	sess := SessionFrom(ctx)
-	var currentHash string
-	if err := h.db.QueryRow(ctx, `SELECT password_hash FROM students WHERE id = $1`, sess.StudentID).Scan(&currentHash); err != nil {
-		httpx.Internal(w, err)
-		return
+	h.cleanExpired(ctx)
+	resp := sessionResponse{Role: RoleStudent, Name: req.Name}
+	actor := ops.Actor{Role: string(RoleStudent), ID: req.StudentNo}
+	err := h.ops.Tx(ctx, actor, "judge.login", map[string]any{"teamId": req.TeamID}, func(tx pgx.Tx) error {
+		st, err := ops.LockState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var memberID int64
+		var listed string
+		err = tx.QueryRow(ctx, `
+			SELECT m.id, m.name, t.name FROM members m JOIN teams t ON t.id = m.team_id
+			WHERE m.team_id = $1 AND m.student_no = $2`,
+			req.TeamID, req.StudentNo).Scan(&memberID, &listed, &resp.Team)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && nameKey(listed) != nameKey(req.Name)) {
+			return errNotMember
+		}
+		if err != nil {
+			return err
+		}
+		resp.Name = listed
+		judgeID, err := claimSeat(ctx, tx, st, memberID, req.TeamID, req.StudentNo)
+		if err != nil {
+			return err
+		}
+		resp.Token, err = h.sessions.Create(ctx, tx, RoleStudent, &judgeID, nil)
+		return err
+	})
+	httpx.Respond(w, resp, err)
+}
+
+// claimSeat은 이 사람의 심사단 자리를 돌려준다: 이미 이 팀 심사단이면 그 자리, 아니면 빈 자리(1번 → 2번)를 차지한다.
+func claimSeat(ctx context.Context, tx pgx.Tx, st ops.State, memberID, teamID int64, studentNo string) (int64, error) {
+	var judgeID, judgeTeam int64
+	err := tx.QueryRow(ctx, `SELECT id, team_id FROM judges WHERE student_no = $1`, studentNo).Scan(&judgeID, &judgeTeam)
+	switch {
+	case err == nil && judgeTeam == teamID:
+		return judgeID, nil // 같은 팀으로 다시 로그인
+	case err == nil:
+		return 0, errOtherTeam
+	case !errors.Is(err, pgx.ErrNoRows):
+		return 0, err
 	}
-	ok, err := h.hasher.Verify(ctx, currentHash, req.Current)
-	if err != nil {
-		httpx.Internal(w, err)
-		return
-	}
-	if !ok {
-		httpx.Error(w, http.StatusBadRequest, "현재 비밀번호가 올바르지 않습니다.")
-		return
+	if st.Finalized || st.Judging == ops.Closed {
+		return 0, httpx.Conflict("심사가 종료되어 새로 심사단이 될 수 없습니다.")
 	}
 
-	newHash, err := h.hasher.Hash(ctx, req.New)
-	if err != nil {
-		httpx.Internal(w, err)
-		return
+	// 같은 팀에 동시에 로그인하면 팀 행 잠금으로 한 명씩 차례로 처리한다.
+	// 그래도 UNIQUE (team_id, slot)과 UNIQUE (student_no)가 마지막에 한 번 더 막는다.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM teams WHERE id = $1 FOR UPDATE`, teamID); err != nil {
+		return 0, err
 	}
-	if _, err := h.db.Exec(ctx, `
-		UPDATE students SET password_hash = $1, must_change_password = false, updated_at = now()
-		WHERE id = $2`, newHash, sess.StudentID); err != nil {
-		httpx.Internal(w, err)
-		return
+	err = tx.QueryRow(ctx, `
+		INSERT INTO judges (member_id, team_id, student_no, slot)
+		SELECT $1, $2, $3, s FROM generate_series(1, 2) AS s
+		WHERE s NOT IN (SELECT slot FROM judges WHERE team_id = $2)
+		ORDER BY s LIMIT 1
+		RETURNING id`, memberID, teamID, studentNo).Scan(&judgeID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), ops.IsUniqueViolation(err, "judges_team_id_slot_key"):
+		return 0, errTeamFull
+	case ops.IsUniqueViolation(err, "judges_student_no_key"):
+		return 0, errOtherTeam
 	}
-	if err := h.sessions.DeleteOthers(ctx, sess); err != nil {
-		httpx.Internal(w, err)
-		return
+	return judgeID, err
+}
+
+// nameKey는 이름 비교용 키다. 학번이 사람을 가려 주므로 이름은 띄어쓰기·대소문자·괄호 속 표기를 무시한다.
+// 예: 명단의 "홍길동(Hong Gildong)"은 "홍길동"으로도 로그인할 수 있다.
+func nameKey(name string) string {
+	if i := strings.IndexAny(name, "(（"); i >= 0 {
+		name = name[:i]
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return strings.ToLower(strings.Join(strings.Fields(name), ""))
+}
+
+func (h *Handler) cleanExpired(ctx context.Context) {
+	if err := h.sessions.DeleteExpired(ctx); err != nil {
+		log.Printf("만료 세션 정리 실패: %v", err)
+	}
+}
+
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	httpx.Done(w, h.sessions.Delete(r.Context(), SessionFrom(r.Context())))
+}
+
+func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
+	sess := SessionFrom(r.Context())
+	httpx.WriteJSON(w, http.StatusOK, sessionResponse{Role: sess.Role, Name: sess.Name, Team: sess.Team})
 }

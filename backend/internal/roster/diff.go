@@ -1,10 +1,12 @@
 package roster
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -16,27 +18,30 @@ const (
 )
 
 type TeamChange struct {
-	Action        string `json:"action"`
-	Name          string `json:"name"`
-	ProjectBefore string `json:"projectBefore,omitempty"`
-	ProjectAfter  string `json:"projectAfter,omitempty"`
-	id            int64
+	Action      string `json:"action"`
+	Field       string `json:"field"`
+	Name        string `json:"name"`
+	OrderBefore int    `json:"orderBefore,omitempty"`
+	OrderAfter  int    `json:"orderAfter,omitempty"`
+	id          int64
+	key         teamKey
 }
 
-type StudentChange struct {
-	Action        string `json:"action"`
-	StudentNo     string `json:"studentNo"`
-	NameBefore    string `json:"nameBefore,omitempty"`
-	NameAfter     string `json:"nameAfter,omitempty"`
-	TeamBefore    string `json:"teamBefore,omitempty"`
-	TeamAfter     string `json:"teamAfter,omitempty"`
-	ScoresDeleted bool   `json:"scoresDeleted"` // 팀이 바뀌거나 삭제되면 그 학생이 입력한 점수가 지워짐
-	id            int64
+type MemberChange struct {
+	Action       string `json:"action"`
+	Field        string `json:"field"`
+	Team         string `json:"team"`
+	StudentNo    string `json:"studentNo"`
+	NameBefore   string `json:"nameBefore,omitempty"`
+	NameAfter    string `json:"nameAfter,omitempty"`
+	JudgeRemoved bool   `json:"judgeRemoved"` // 심사단이던 팀원이 빠지면 심사단 자리와 점수가 함께 지워짐
+	id           int64
+	team         teamKey
 }
 
 type Diff struct {
-	Teams    []TeamChange    `json:"teams"`
-	Students []StudentChange `json:"students"`
+	Teams   []TeamChange   `json:"teams"`
+	Members []MemberChange `json:"members"`
 }
 
 // Token은 미리보기와 승인 사이에 명단이 바뀌지 않았는지 확인하는 값이다.
@@ -47,125 +52,134 @@ func (d Diff) Token() string {
 }
 
 type dbTeam struct {
+	id    int64
+	order int
+	field string
+}
+
+type dbMember struct {
 	id      int64
-	project string
+	name    string
+	isJudge bool
 }
 
-type dbStudent struct {
-	id         int64
-	name, team string
+type memberKey struct {
+	team teamKey
+	no   string
 }
 
-// current는 DB에 있는 한 분야의 명단이다.
+// current는 DB에 있는 전체 명단이다.
 type current struct {
-	teams    map[string]dbTeam
-	students map[string]dbStudent
+	teams   map[teamKey]dbTeam
+	members map[memberKey]dbMember
 }
 
-func loadCurrent(ctx context.Context, q pgx.Tx, fieldID int64, lock bool) (current, error) {
-	cur := current{teams: map[string]dbTeam{}, students: map[string]dbStudent{}}
-	sql := `SELECT id, name, project_title FROM teams WHERE field_id = $1`
+func loadCurrent(ctx context.Context, tx pgx.Tx, lock bool) (current, error) {
+	cur := current{teams: map[teamKey]dbTeam{}, members: map[memberKey]dbMember{}}
+	sql := `SELECT t.id, t.field_id, f.name, t.name, t.sort_order FROM teams t JOIN fields f ON f.id = t.field_id`
 	if lock {
-		sql += ` FOR UPDATE`
+		sql = `SELECT t.id, t.field_id, f.name, t.name, t.sort_order FROM teams t JOIN fields f ON f.id = t.field_id FOR UPDATE OF t`
 	}
-	rows, err := q.Query(ctx, sql, fieldID)
+	rows, err := tx.Query(ctx, sql)
 	if err != nil {
 		return cur, err
 	}
-	var id int64
-	var name, project string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &name, &project}, func() error {
-		cur.teams[name] = dbTeam{id: id, project: project}
+	var t dbTeam
+	var k teamKey
+	if _, err := pgx.ForEachRow(rows, []any{&t.id, &k.fieldID, &t.field, &k.name, &t.order}, func() error {
+		cur.teams[k] = t
 		return nil
 	}); err != nil {
 		return cur, err
 	}
 
-	rows, err = q.Query(ctx, `
-		SELECT s.id, s.student_no, s.name, t.name
-		FROM students s JOIN teams t ON t.id = s.team_id
-		WHERE t.field_id = $1`, fieldID)
+	rows, err = tx.Query(ctx, `
+		SELECT m.id, t.field_id, t.name, m.student_no, m.name, j.id IS NOT NULL
+		FROM members m JOIN teams t ON t.id = m.team_id LEFT JOIN judges j ON j.member_id = m.id`)
 	if err != nil {
 		return cur, err
 	}
-	var no, team string
-	_, err = pgx.ForEachRow(rows, []any{&id, &no, &name, &team}, func() error {
-		cur.students[no] = dbStudent{id: id, name: name, team: team}
+	var m dbMember
+	var mk memberKey
+	_, err = pgx.ForEachRow(rows, []any{&m.id, &mk.team.fieldID, &mk.team.name, &mk.no, &m.name, &m.isJudge}, func() error {
+		cur.members[mk] = m
 		return nil
 	})
 	return cur, err
 }
 
-// takenElsewhere는 다른 분야에 등록된 학번 목록이다.
-func takenElsewhere(ctx context.Context, q pgx.Tx, fieldID int64) (map[string]bool, error) {
-	rows, err := q.Query(ctx, `
-		SELECT s.student_no FROM students s JOIN teams t ON t.id = s.team_id WHERE t.field_id <> $1`, fieldID)
-	if err != nil {
-		return nil, err
-	}
-	nos, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	taken := make(map[string]bool, len(nos))
-	for _, no := range nos {
-		taken[no] = true
-	}
-	return taken, err
-}
-
 // computeDiff는 엑셀 명단을 DB 명단과 비교해 추가·수정·삭제할 항목을 정해진 순서로 만든다.
 func computeDiff(cur current, rows []row) Diff {
-	wantTeams := map[string]string{}
-	wantStudents := map[string]row{}
+	fieldName := map[int64]string{}
+	wantTeams := map[teamKey]int{}
+	wantMembers := map[memberKey]string{}
 	for _, r := range rows {
-		wantTeams[r.team] = r.project
-		wantStudents[r.studentNo] = r
+		k := teamKey{r.fieldID, r.team}
+		fieldName[r.fieldID] = r.field
+		wantTeams[k] = r.order
+		wantMembers[memberKey{k, r.studentNo}] = r.name
+	}
+	for k, t := range cur.teams {
+		if _, ok := fieldName[k.fieldID]; !ok {
+			fieldName[k.fieldID] = t.field
+		}
 	}
 
 	var d Diff
-	for _, name := range sortedKeys(wantTeams) {
-		have, ok := cur.teams[name]
+	for k, order := range wantTeams {
+		have, ok := cur.teams[k]
 		switch {
 		case !ok:
-			d.Teams = append(d.Teams, TeamChange{Action: actionAdd, Name: name, ProjectAfter: wantTeams[name]})
-		case have.project != wantTeams[name]:
-			d.Teams = append(d.Teams, TeamChange{Action: actionUpdate, Name: name, id: have.id,
-				ProjectBefore: have.project, ProjectAfter: wantTeams[name]})
+			d.Teams = append(d.Teams, TeamChange{Action: actionAdd, Name: k.name, OrderAfter: order, key: k})
+		case have.order != order:
+			d.Teams = append(d.Teams, TeamChange{Action: actionUpdate, Name: k.name, OrderBefore: have.order, OrderAfter: order, id: have.id, key: k})
 		}
 	}
-	for _, name := range sortedKeys(cur.teams) {
-		if _, ok := wantTeams[name]; !ok {
-			d.Teams = append(d.Teams, TeamChange{Action: actionRemove, Name: name, id: cur.teams[name].id,
-				ProjectBefore: cur.teams[name].project})
+	for k, have := range cur.teams {
+		if _, ok := wantTeams[k]; !ok {
+			d.Teams = append(d.Teams, TeamChange{Action: actionRemove, Name: k.name, OrderBefore: have.order, id: have.id, key: k})
 		}
 	}
 
-	for _, no := range sortedKeys(wantStudents) {
-		want := wantStudents[no]
-		have, ok := cur.students[no]
+	for k, name := range wantMembers {
+		have, ok := cur.members[k]
 		switch {
 		case !ok:
-			d.Students = append(d.Students, StudentChange{Action: actionAdd, StudentNo: no,
-				NameAfter: want.name, TeamAfter: want.team})
-		case have.name != want.name || have.team != want.team:
-			d.Students = append(d.Students, StudentChange{Action: actionUpdate, StudentNo: no, id: have.id,
-				NameBefore: have.name, NameAfter: want.name, TeamBefore: have.team, TeamAfter: want.team,
-				ScoresDeleted: have.team != want.team})
+			d.Members = append(d.Members, MemberChange{Action: actionAdd, Team: k.team.name, StudentNo: k.no, NameAfter: name, team: k.team})
+		case have.name != name:
+			d.Members = append(d.Members, MemberChange{Action: actionUpdate, Team: k.team.name, StudentNo: k.no,
+				NameBefore: have.name, NameAfter: name, id: have.id, team: k.team})
 		}
 	}
-	for _, no := range sortedKeys(cur.students) {
-		if _, ok := wantStudents[no]; !ok {
-			have := cur.students[no]
-			d.Students = append(d.Students, StudentChange{Action: actionRemove, StudentNo: no, id: have.id,
-				NameBefore: have.name, TeamBefore: have.team, ScoresDeleted: true})
+	for k, have := range cur.members {
+		if _, ok := wantMembers[k]; !ok {
+			d.Members = append(d.Members, MemberChange{Action: actionRemove, Team: k.team.name, StudentNo: k.no,
+				NameBefore: have.name, JudgeRemoved: have.isJudge, id: have.id, team: k.team})
 		}
 	}
+
+	for i := range d.Teams {
+		d.Teams[i].Field = fieldName[d.Teams[i].key.fieldID]
+	}
+	for i := range d.Members {
+		d.Members[i].Field = fieldName[d.Members[i].team.fieldID]
+	}
+	order := func(k teamKey) int { return cmp.Or(wantTeams[k], cur.teams[k].order) }
+	slices.SortFunc(d.Teams, func(a, b TeamChange) int {
+		return cmp.Or(cmp.Compare(a.key.fieldID, b.key.fieldID), cmp.Compare(order(a.key), order(b.key)), cmp.Compare(a.Name, b.Name))
+	})
+	slices.SortFunc(d.Members, func(a, b MemberChange) int {
+		return cmp.Or(cmp.Compare(a.team.fieldID, b.team.fieldID), cmp.Compare(order(a.team), order(b.team)),
+			cmp.Compare(a.Team, b.Team), cmp.Compare(a.StudentNo, b.StudentNo))
+	})
 	return d
 }
 
-// apply는 Diff를 DB에 반영한다. 학생이 옮겨 간 뒤에 팀을 지워야 하므로 순서가 중요하다.
-func apply(ctx context.Context, tx pgx.Tx, fieldID int64, cur current, d Diff, initialHash string) error {
-	teamIDs := map[string]int64{}
-	for name, t := range cur.teams {
-		teamIDs[name] = t.id
+// apply는 Diff를 DB에 반영한다. 팀을 먼저 만들고, 팀원을 바꾼 뒤, 없어진 팀을 지운다.
+func apply(ctx context.Context, tx pgx.Tx, cur current, d Diff) error {
+	teamIDs := map[teamKey]int64{}
+	for k, t := range cur.teams {
+		teamIDs[k] = t.id
 	}
 
 	for _, c := range d.Teams {
@@ -173,34 +187,27 @@ func apply(ctx context.Context, tx pgx.Tx, fieldID int64, cur current, d Diff, i
 		switch c.Action {
 		case actionAdd:
 			var id int64
-			err = tx.QueryRow(ctx, `
-				INSERT INTO teams (field_id, name, project_title) VALUES ($1, $2, $3) RETURNING id`,
-				fieldID, c.Name, c.ProjectAfter).Scan(&id)
-			teamIDs[c.Name] = id
+			err = tx.QueryRow(ctx, `INSERT INTO teams (field_id, name, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+				c.key.fieldID, c.Name, c.OrderAfter).Scan(&id)
+			teamIDs[c.key] = id
 		case actionUpdate:
-			_, err = tx.Exec(ctx, `UPDATE teams SET project_title = $1, updated_at = now() WHERE id = $2`,
-				c.ProjectAfter, c.id)
+			_, err = tx.Exec(ctx, `UPDATE teams SET sort_order = $1, updated_at = now() WHERE id = $2`, c.OrderAfter, c.id)
 		}
 		if err != nil {
 			return err
 		}
 	}
 
-	for _, c := range d.Students {
+	for _, c := range d.Members {
 		var err error
 		switch c.Action {
 		case actionRemove:
-			_, err = tx.Exec(ctx, `DELETE FROM students WHERE id = $1`, c.id)
+			_, err = tx.Exec(ctx, `DELETE FROM members WHERE id = $1`, c.id) // 심사단·점수도 함께 삭제 (CASCADE)
 		case actionUpdate:
-			_, err = tx.Exec(ctx, `UPDATE students SET name = $1, team_id = $2, updated_at = now() WHERE id = $3`,
-				c.NameAfter, teamIDs[c.TeamAfter], c.id)
-			if err == nil && c.ScoresDeleted {
-				err = clearScores(ctx, tx, c.id)
-			}
+			_, err = tx.Exec(ctx, `UPDATE members SET name = $1 WHERE id = $2`, c.NameAfter, c.id)
 		case actionAdd:
-			_, err = tx.Exec(ctx, `
-				INSERT INTO students (student_no, name, team_id, password_hash) VALUES ($1, $2, $3, $4)`,
-				c.StudentNo, c.NameAfter, teamIDs[c.TeamAfter], initialHash)
+			_, err = tx.Exec(ctx, `INSERT INTO members (team_id, student_no, name) VALUES ($1, $2, $3)`,
+				teamIDs[c.team], c.StudentNo, c.NameAfter)
 		}
 		if err != nil {
 			return err
@@ -215,13 +222,4 @@ func apply(ctx context.Context, tx pgx.Tx, fieldID int64, cur current, d Diff, i
 		}
 	}
 	return nil
-}
-
-// clearScores는 학생이 입력한 점수를 지우고 제출 상태를 되돌린다 (심사자 교체·팀 이동 시).
-func clearScores(ctx context.Context, tx pgx.Tx, studentID int64) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM evaluations WHERE student_id = $1`, studentID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE students SET submitted_at = NULL WHERE id = $1`, studentID)
-	return err
 }

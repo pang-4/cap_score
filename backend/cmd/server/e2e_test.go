@@ -1,6 +1,6 @@
 package main
 
-// 통합 테스트: 실제 규모(4개 분야 × 20팀 × 2명)로 명단 등록 → 심사 → 결과 → 투표 → 확정까지 확인한다.
+// 통합 테스트: 명단 엑셀 → 심사단 로그인(팀당 2명·한 사람 한 팀·동시 로그인) → 심사 → 결과 → 온라인 투표 → 확정까지 확인한다.
 // 실행: createdb simsa_test && TEST_DATABASE_URL=postgres:///simsa_test go test ./cmd/server -run E2E -v
 // DB를 비우고 다시 만들기 때문에 이름이 _test로 끝나는 DB에서만 돈다.
 
@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,7 +24,13 @@ import (
 	"simsa/internal/config"
 )
 
-const testAdminPassword = "test-admin-pw"
+const (
+	testAdminPassword = "test-admin-pw"
+	teamsPerField     = 5
+	multiNo           = "MULTI01" // 두 팀(SMART 3팀, AI·SW 1팀)에 이름이 있는 사람
+)
+
+var fieldNames = []string{"SMART", "AI.SW", "HUMAN", "ART"} // 엑셀 표기 그대로 (AI.SW = AI·SW)
 
 func TestE2E(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -43,140 +50,153 @@ func TestE2E(t *testing.T) {
 	defer srv.Close()
 
 	admin := &client{t: t, base: srv.URL}
-	admin.login("admin", testAdminPassword)
+	admin.expect(200, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": testAdminPassword}, &admin.session)
 
-	t.Log("명단 양식 다운로드")
-	body := admin.expect(200, "GET", "/api/admin/roster/template.xlsx", nil, nil)
-	f, err := excelize.OpenReader(bytes.NewReader(body))
-	must(t, err)
-	header, _ := f.GetRows("명단")
-	if strings.Join(header[0], ",") != "팀,작품 이름,학번,성명" {
-		t.Fatalf("양식 제목 줄이 다름: %v", header[0])
-	}
-
-	t.Log("분야 4개 명단 등록 (미리보기 → 승인)")
-	for field := 1; field <= 4; field++ {
-		var preview struct {
-			Problems []string
-			Diff     struct{ Teams, Students []map[string]any }
-			Token    string
-		}
-		file := rosterFile(t, field, 20)
-		admin.upload(200, fmt.Sprintf("/api/admin/fields/%d/roster/preview", field), file, "", &preview)
-		if len(preview.Problems) > 0 || len(preview.Diff.Teams) != 20 || len(preview.Diff.Students) != 40 || preview.Token == "" {
-			t.Fatalf("분야 %d 미리보기 이상: %+v", field, preview)
-		}
-		admin.upload(409, fmt.Sprintf("/api/admin/fields/%d/roster/apply", field), file, "wrong-token", nil)
-		admin.upload(200, fmt.Sprintf("/api/admin/fields/%d/roster/apply", field), file, preview.Token, nil)
-	}
-
-	t.Log("잘못된 명단은 문제 목록이 나오고 승인 불가")
-	var bad struct {
-		Problems []string
-		Token    string
-	}
-	admin.upload(200, "/api/admin/fields/1/roster/preview", rosterFile(t, 2, 19), "", &bad)
+	t.Log("명단: 잘못된 파일은 문제 목록 → 정상 파일 미리보기 → 틀린 토큰 거부 → 승인")
+	var bad preview
+	admin.upload(200, "/api/admin/roster/preview", rosterFile(t, func(r [][]any) [][]any {
+		return append(r, []any{"SMART", "", "팀02", "", "새사람", "X1", 9})
+	}), "", &bad)
 	if len(bad.Problems) == 0 || bad.Token != "" {
-		t.Fatalf("잘못된 명단을 통과시킴: %+v", bad)
+		t.Fatalf("팀순서가 다른 줄을 통과시킴: %+v", bad.Problems)
+	}
+	var pv preview
+	file := rosterFile(t, nil)
+	admin.upload(200, "/api/admin/roster/preview", file, "", &pv)
+	if len(pv.Problems) > 0 || pv.Token == "" || len(pv.Diff.Teams) != 4*teamsPerField || len(pv.Warnings) != 2 {
+		t.Fatalf("미리보기 이상: problems=%v warnings=%v teams=%d", pv.Problems, pv.Warnings, len(pv.Diff.Teams))
+	}
+	admin.upload(409, "/api/admin/roster/apply", file, "wrong-token", nil)
+	admin.upload(200, "/api/admin/roster/apply", file, pv.Token, nil)
+
+	var opts options
+	(&client{t: t, base: srv.URL}).expect(200, "GET", "/api/options", nil, &opts)
+	team := func(field, n int) int64 { return opts.Fields[field-1].Teams[n-1].ID }
+	if opts.Fields[1].Name != "AI·SW" || len(opts.Fields[0].Teams) != teamsPerField || opts.Fields[0].Teams[0].Name != "팀01" {
+		t.Fatalf("공개 목록 이상: %+v", opts.Fields[:2])
 	}
 
-	t.Log("심사 시작 전에는 점수 저장 불가, 첫 로그인은 비밀번호 변경부터")
-	first := newStudent(t, srv.URL, studentNo(1, 1, 1))
-	first.expect(403, "GET", "/api/judging", nil, nil)
-	first.changePassword()
+	t.Log("심사단 로그인: 명단에 없음 → 거부, 팀당 2명까지, 같은 팀 다시 로그인 가능")
+	judge(t, srv.URL, team(1, 1), studentNo(1, 1, 1), "다른이름", 401)
+	j11 := judge(t, srv.URL, team(1, 1), studentNo(1, 1, 1), memberName(1, 1, 1), 200)
+	j12 := judge(t, srv.URL, team(1, 1), studentNo(1, 1, 2), memberName(1, 1, 2), 200)
+	third := judge(t, srv.URL, team(1, 1), studentNo(1, 1, 3), memberName(1, 1, 3), 409)
+	if !strings.Contains(third.lastError, "이미 2명의 심사단") {
+		t.Fatalf("3번째 로그인 문구: %s", third.lastError)
+	}
+	judge(t, srv.URL, team(1, 1), studentNo(1, 1, 1), " "+memberName(1, 1, 1)+"(Hong) ", 200) // 띄어쓰기·괄호 표기 무시
+
+	t.Log("동시 로그인: 같은 팀 4명이 한꺼번에 눌러도 2명만 성공")
+	var wg sync.WaitGroup
+	attempts := make([]*client, 4)
+	for m := 1; m <= 4; m++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			attempts[m-1] = judgeTry(srv.URL, team(1, 2), studentNo(1, 2, m), memberName(1, 2, m))
+		}()
+	}
+	wg.Wait()
+	var team2 []*client
+	for _, c := range attempts {
+		c.t = t
+		switch {
+		case c.status == 200:
+			team2 = append(team2, c)
+		case c.status != 409 || !strings.Contains(c.lastError, "이미 2명의 심사단"):
+			t.Fatalf("동시 로그인 응답 이상: %d %s", c.status, c.lastError)
+		}
+	}
+	if len(team2) != 2 {
+		t.Fatalf("동시 로그인 성공 인원 %d명 (2명이어야 함)", len(team2))
+	}
+
+	t.Log("한 사람 한 팀: AI·SW 1팀으로 심사단이 되면 SMART 3팀으로는 로그인 불가")
+	judge(t, srv.URL, team(2, 1), multiNo, "겸직자", 200)
+	other := judge(t, srv.URL, team(1, 3), multiNo, "겸직자", 409)
+	if !strings.Contains(other.lastError, "이미 다른 팀 소속") {
+		t.Fatalf("다른 팀 로그인 문구: %s", other.lastError)
+	}
+
+	t.Log("심사 시작 전에는 저장 불가, 평가 대상은 같은 분야 다른 팀(팀순서대로)")
 	var sheet struct {
 		Judging string
-		Teams   []struct{ ID int64 }
+		Team    string
+		Teams   []struct {
+			ID   int64
+			Name string
+		}
 	}
-	first.expect(200, "GET", "/api/judging", nil, &sheet)
-	if len(sheet.Teams) != 19 || sheet.Judging != "ready" {
-		t.Fatalf("평가 대상이 19팀이 아님: %+v", sheet)
+	j11.expect(200, "GET", "/api/judging", nil, &sheet)
+	if len(sheet.Teams) != teamsPerField-1 || sheet.Team != "팀01" || sheet.Teams[0].Name != "팀02" || sheet.Judging != "ready" {
+		t.Fatalf("평가표 이상: %+v", sheet)
 	}
-	first.expect(409, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", sheet.Teams[0].ID), score(30, 30, 15), nil)
-
+	j11.expect(409, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", team(1, 2)), score(30, 30, 15), nil)
 	admin.expect(200, "POST", "/api/admin/judging/open", nil, nil)
-	admin.expect(409, "POST", "/api/admin/judging/open", nil, nil)
 
 	t.Log("입력 검사: 범위·정수·본인 팀·다른 분야 팀")
-	teams := teamIDs(t, db, ctx)
-	own, other := teams[1][1], teams[2][1]
-	first.expect(400, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][2]), score(41, 30, 15), nil)
-	first.expect(400, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][2]), map[string]any{"creativity": 30.5}, nil)
-	first.expect(400, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][2]), map[string]any{"creativity": "30"}, nil)
-	first.expect(403, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", own), score(30, 30, 15), nil)
-	first.expect(403, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", other), score(30, 30, 15), nil)
+	evalPath := func(id int64) string { return fmt.Sprintf("/api/judging/evaluations/%d", id) }
+	j11.expect(400, "PUT", evalPath(team(1, 2)), score(41, 30, 15), nil)
+	j11.expect(400, "PUT", evalPath(team(1, 2)), map[string]any{"creativity": 30.5}, nil)
+	j11.expect(400, "PUT", evalPath(team(1, 2)), map[string]any{"creativity": "30"}, nil)
+	j11.expect(403, "PUT", evalPath(team(1, 1)), score(30, 30, 15), nil)
+	j11.expect(403, "PUT", evalPath(team(2, 2)), score(30, 30, 15), nil)
 
-	t.Log("분야 1의 40명 전원 평가 (팀 j는 50+min(j,18)점, 일부 입력 1건, 미제출 1명)")
-	partialNo, unsubmittedNo := studentNo(1, 1, 1), studentNo(1, 2, 1)
-	for team := 1; team <= 20; team++ {
-		for member := 1; member <= 2; member++ {
-			no := studentNo(1, team, member)
-			s := first
-			if no != first.username {
-				s = newStudent(t, srv.URL, no)
-				s.changePassword()
-			}
-			for target := 1; target <= 20; target++ {
-				if target == team {
+	t.Log("SMART 5팀 × 심사단 2명 평가 (팀 n은 50+min(n,4)점, 일부 입력 1명, 미제출 1명)")
+	judges := map[int][]*client{1: {j11, j12}, 2: team2}
+	for n := 3; n <= teamsPerField; n++ {
+		judges[n] = []*client{
+			judge(t, srv.URL, team(1, n), studentNo(1, n, 1), memberName(1, n, 1), 200),
+			judge(t, srv.URL, team(1, n), studentNo(1, n, 2), memberName(1, n, 2), 200),
+		}
+	}
+	partial, unsubmitted := j11, judges[3][0]
+	for own, list := range judges {
+		for _, j := range list {
+			for target := 1; target <= teamsPerField; target++ {
+				if target == own {
 					continue
 				}
-				body := score(20+min(target, 18), 20, 10)
-				if no == partialNo && target == 20 {
+				body := score(20+min(target, 4), 20, 10)
+				if j == partial && target >= 4 {
 					body = map[string]any{"creativity": 30, "technical": nil, "feasibility": nil}
 				}
-				s.expect(204, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][target]), body, nil)
+				j.expect(204, "PUT", evalPath(team(1, target)), body, nil)
 			}
-			if no != unsubmittedNo {
-				s.expect(204, "POST", "/api/judging/submit", nil, nil)
+			if j != unsubmitted {
+				j.expect(204, "POST", "/api/judging/submit", nil, nil)
 			}
 		}
 	}
 
 	t.Log("제출 후 수정 불가 → 관리자 제출 해제 → 다시 수정·제출")
-	first.expect(409, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][3]), score(30, 30, 15), nil)
-	admin.expect(204, "POST", fmt.Sprintf("/api/admin/students/%d/unsubmit", studentID(t, db, ctx, first.username)), nil, nil)
-	first.expect(204, "PUT", fmt.Sprintf("/api/judging/evaluations/%d", teams[1][3]), score(20+3, 20, 10), nil)
-	first.expect(204, "POST", "/api/judging/submit", nil, nil)
+	j11.expect(409, "PUT", evalPath(team(1, 3)), score(30, 30, 15), nil)
+	admin.expect(204, "POST", fmt.Sprintf("/api/admin/judges/%d/unsubmit", judgeID(t, db, ctx, j11.studentNo)), nil, nil)
+	j11.expect(204, "PUT", evalPath(team(1, 3)), score(23, 20, 10), nil)
+	j11.expect(204, "POST", "/api/judging/submit", nil, nil)
 
-	t.Log("결과: 일부 입력·미제출 제외, 평균 → 누적 총점, 공동 순위")
-	var res struct {
-		Teams []struct {
-			FieldID, Count, MaxCount, Rank, Total int64
-			TeamName                              string
-			Average                               *float64
-			Tied                                  bool
-		}
-	}
-	admin.expect(200, "GET", "/api/admin/results", nil, &res)
-	got := map[string]string{}
-	for _, r := range res.Teams {
-		if r.FieldID == 1 && r.Average != nil {
-			got[r.TeamName] = fmt.Sprintf("평균%.0f 인원%d/%d 순위%d 공동%v", *r.Average, r.Count, r.MaxCount, r.Rank, r.Tied)
-		}
-	}
+	t.Log("결과: 일부 입력·미제출 제외, 평균 → 누적 총점, 공동 순위, 최대 = 다른 팀 심사단 자리 수")
 	want := map[string]string{
-		"팀18": "평균68 인원37/38 순위1 공동true",
-		"팀19": "평균68 인원37/38 순위1 공동true",
-		"팀20": "평균68 인원36/38 순위3 공동false",
-		"팀17": "평균67 인원37/38 순위4 공동false",
-		"팀02": "평균52 인원38/38 순위19 공동false",
+		"팀04": "평균54 인원6/8 순위1 공동true",
+		"팀05": "평균54 인원6/8 순위1 공동true",
+		"팀03": "평균53 인원8/8 순위3 공동false",
+		"팀02": "평균52 인원7/8 순위4 공동false",
+		"팀01": "평균51 인원7/8 순위5 공동false",
 	}
-	for team, w := range want {
-		if got[team] != w {
-			t.Errorf("%s: %s (기대: %s)", team, got[team], w)
+	got := smartResults(t, admin)
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s: %s (기대: %s)", name, got[name], w)
 		}
 	}
 
-	t.Log("온라인 투표: 시작 전 불가 → 시작 → 정상 투표 → 같은 학번 거부 → 잘못된 선택 거부")
+	t.Log("심사단 해제: 자리와 점수가 지워지고, 해제된 사람은 로그아웃, 다른 팀원이 로그인 가능")
+	admin.expect(204, "POST", fmt.Sprintf("/api/admin/judges/%d/release", judgeID(t, db, ctx, j12.studentNo)), nil, nil)
+	j12.expect(401, "GET", "/api/judging", nil, nil)
+	judge(t, srv.URL, team(1, 1), studentNo(1, 1, 3), memberName(1, 1, 3), 200)
+
+	t.Log("온라인 투표: 시작 전 불가 → 시작 → 정상 → 같은 학번 거부 → 잘못된 선택 거부 → 종료 후 다시 시작")
 	public := &client{t: t, base: srv.URL}
-	var opts struct {
-		Fields []struct {
-			ID          int64
-			Departments []struct{ ID int64 }
-			Teams       []struct{ ID int64 }
-		}
-	}
-	public.expect(200, "GET", "/api/vote/options", nil, &opts)
 	ballot := func(no string, pick func(field int) []int64) map[string]any {
 		var choices []map[string]any
 		for i, f := range opts.Fields {
@@ -185,62 +205,79 @@ func TestE2E(t *testing.T) {
 		return map[string]any{"studentNo": no, "name": "투표자", "departmentId": opts.Fields[0].Departments[0].ID, "choices": choices}
 	}
 	normal := func(i int) []int64 {
-		t := opts.Fields[i].Teams
-		return []int64{t[0].ID, t[1].ID, t[2].ID}
+		ts := opts.Fields[i].Teams
+		return []int64{ts[0].ID, ts[1].ID, ts[2].ID}
 	}
 	public.expect(409, "POST", "/api/vote", ballot("V001", normal), nil)
 	admin.expect(200, "POST", "/api/admin/voting/open", nil, nil)
 	public.expect(204, "POST", "/api/vote", ballot("V001", normal), nil)
 	public.expect(204, "POST", "/api/vote", ballot("V002", normal), nil)
 	public.expect(409, "POST", "/api/vote", ballot(" V001 ", normal), nil)
-	public.expect(400, "POST", "/api/vote", ballot("V003", func(i int) []int64 {
-		ids := normal(i)
-		ids[2] = ids[0]
-		return ids
-	}), nil)
-	public.expect(400, "POST", "/api/vote", ballot("V004", func(i int) []int64 {
-		return normal((i + 1) % len(opts.Fields)) // 다른 학부 작품
-	}), nil)
-	partial := ballot("V005", normal)
-	partial["choices"] = partial["choices"].([]map[string]any)[:3]
-	public.expect(400, "POST", "/api/vote", partial, nil)
-
+	public.expect(400, "POST", "/api/vote", ballot("V003", func(i int) []int64 { ids := normal(i); ids[2] = ids[0]; return ids }), nil)
+	public.expect(400, "POST", "/api/vote", ballot("V004", func(i int) []int64 { return normal((i + 1) % len(opts.Fields)) }), nil)
+	admin.expect(200, "POST", "/api/admin/voting/close", nil, nil)
+	public.expect(409, "POST", "/api/vote", ballot("V005", normal), nil)
+	admin.expect(200, "POST", "/api/admin/voting/open", nil, nil)
+	public.expect(204, "POST", "/api/vote", ballot("V005", normal), nil)
 	var votes struct {
 		Voters int64
-		Teams  []struct{ First, Second, Third, Rank int64 }
+		Teams  []struct{ First, Second, Rank int64 }
 	}
 	admin.expect(200, "GET", "/api/admin/voting/results", nil, &votes)
-	if votes.Voters != 2 || votes.Teams[0].First != 2 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 2 {
-		t.Fatalf("투표 집계 이상: voters=%d first=%+v", votes.Voters, votes.Teams[:3])
+	if votes.Voters != 3 || votes.Teams[0].First != 3 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 3 {
+		t.Fatalf("투표 집계 이상: voters=%d %+v", votes.Voters, votes.Teams[:3])
 	}
 
-	t.Log("결과 확정: 심사 종료 전 불가 → 종료 후 확정 → 명단·초기화 잠김 → 해제")
+	t.Log("결과 확정: 종료 전 불가 → 종료 → 새 심사단 불가 → 확정 → 명단·초기화·해제·재시작 잠김 → 해제 → 재시작")
 	admin.expect(409, "POST", "/api/admin/results/finalize", nil, nil)
 	admin.expect(200, "POST", "/api/admin/judging/close", nil, nil)
-	first.expect(409, "POST", "/api/judging/submit", nil, nil)
+	judge(t, srv.URL, team(3, 1), studentNo(3, 1, 1), memberName(3, 1, 1), 409)
 	admin.expect(200, "POST", "/api/admin/results/finalize", nil, nil)
-	admin.upload(409, "/api/admin/fields/1/roster/apply", rosterFile(t, 1, 20), "x", nil)
+	admin.upload(409, "/api/admin/roster/apply", file, pv.Token, nil)
 	admin.expect(409, "POST", "/api/admin/judging/reset", map[string]any{}, nil)
+	admin.expect(409, "POST", fmt.Sprintf("/api/admin/judges/%d/release", judgeID(t, db, ctx, j11.studentNo)), nil, nil)
+	admin.expect(409, "POST", "/api/admin/judging/open", nil, nil)
 	admin.expect(200, "POST", "/api/admin/results/unfinalize", nil, nil)
+	admin.expect(200, "POST", "/api/admin/judging/open", nil, nil)
 
 	t.Log("내려받기: 엑셀·PDF")
 	for _, path := range []string{"/api/admin/results/export/xlsx", "/api/admin/results/export/pdf",
-		"/api/admin/voting/export/xlsx", "/api/admin/voting/export/pdf"} {
+		"/api/admin/voting/export/xlsx?part=results&part=voters", "/api/admin/voting/export/pdf?part=results&part=voters",
+		"/api/admin/roster/template.xlsx"} {
 		if b := admin.expect(200, "GET", path, nil, nil); len(b) < 1000 {
 			t.Fatalf("%s 파일이 너무 작음: %d바이트", path, len(b))
 		}
 	}
 
-	t.Log("심사자 교체: 학번이 바뀌면 점수 삭제 + 비밀번호 초기화")
-	id := studentID(t, db, ctx, studentNo(1, 5, 1))
-	admin.expect(204, "PATCH", fmt.Sprintf("/api/admin/students/%d", id),
-		map[string]any{"studentNo": "NEW001", "name": "새학생", "teamId": teams[1][5]}, nil)
-	var evals int
-	must(t, db.QueryRow(ctx, `SELECT count(*) FROM evaluations WHERE student_id = $1`, id).Scan(&evals))
-	replaced := newStudent(t, srv.URL, "NEW001")
-	replaced.expect(403, "GET", "/api/judging", nil, nil) // 비밀번호부터 바꿔야 함
-	if evals != 0 {
-		t.Fatalf("교체된 학생의 점수가 남아 있음: %d건", evals)
+	t.Log("투표 내보내기 선택: 투표자 명단만 / 학부 하나만 / 아무것도 안 고름")
+	sheetsOf := func(path string) []string {
+		x, err := excelize.OpenReader(bytes.NewReader(admin.expect(200, "GET", path, nil, nil)))
+		must(t, err)
+		return x.GetSheetList()
+	}
+	if got := sheetsOf("/api/admin/voting/export/xlsx?part=voters"); strings.Join(got, ",") != "투표자 명단" {
+		t.Fatalf("명단만 내보내기 시트: %v", got)
+	}
+	if got := sheetsOf(fmt.Sprintf("/api/admin/voting/export/xlsx?part=results&field=%d", opts.Fields[2].ID)); strings.Join(got, ",") != "HUMAN" {
+		t.Fatalf("HUMAN만 내보내기 시트: %v", got)
+	}
+	admin.expect(400, "GET", "/api/admin/voting/export/xlsx", nil, nil)
+
+	t.Log("명단 재업로드: 심사단인 팀원이 빠지면 심사단 해제로 표시")
+	removed := studentNo(1, 3, 1)
+	smaller := rosterFile(t, func(rows [][]any) [][]any {
+		var out [][]any
+		for _, r := range rows {
+			if r[5] != removed {
+				out = append(out, r)
+			}
+		}
+		return out
+	})
+	var re preview
+	admin.upload(200, "/api/admin/roster/preview", smaller, "", &re)
+	if len(re.Diff.Members) != 1 || re.Diff.Members[0]["action"] != "remove" || re.Diff.Members[0]["judgeRemoved"] != true {
+		t.Fatalf("재업로드 비교 이상: %+v", re.Diff.Members)
 	}
 
 	t.Log("감사 로그·백업 기록")
@@ -248,12 +285,31 @@ func TestE2E(t *testing.T) {
 	must(t, db.QueryRow(ctx, `SELECT count(*) FROM audit_logs`).Scan(&audits))
 	must(t, db.QueryRow(ctx, `SELECT count(*) FROM backups`).Scan(&backups))
 	entries, _ := os.ReadDir(cfg.BackupDir)
-	if audits < 800 || backups < 8 || len(entries) != backups {
+	if audits < 60 || backups < 5 || len(entries) != backups {
 		t.Fatalf("감사 로그 %d건, 백업 기록 %d건, 백업 파일 %d개", audits, backups, len(entries))
 	}
 }
 
 // --- 도우미 ---
+
+type preview struct {
+	Problems []string
+	Warnings []string
+	Diff     struct{ Teams, Members []map[string]any }
+	Token    string
+}
+
+type options struct {
+	Fields []struct {
+		ID          int64
+		Name        string
+		Departments []struct{ ID int64 }
+		Teams       []struct {
+			ID   int64
+			Name string
+		}
+	}
+}
 
 func must(t *testing.T, err error) {
 	t.Helper()
@@ -280,21 +336,42 @@ func studentNo(field, team, member int) string {
 	return fmt.Sprintf("2026%d%02d%d", field, team, member)
 }
 
-func rosterFile(t *testing.T, field, teams int) []byte {
-	f := excelize.NewFile()
-	rows := [][]any{{"팀", "작품 이름", "학번", "성명"}}
-	for team := 1; team <= teams; team++ {
-		for member := 1; member <= 2; member++ {
-			rows = append(rows, []any{fmt.Sprintf("팀%02d", team), fmt.Sprintf("작품%d-%d", field, team),
-				studentNo(field, team, member), fmt.Sprintf("학생%d-%d-%d", field, team, member)})
+func memberName(field, team, member int) string {
+	return fmt.Sprintf("학생%d-%d-%d", field, team, member)
+}
+
+// rosterFile은 실제 명단과 같은 열의 엑셀을 만든다: 분야마다 5팀 × 4명, ART 5팀은 1명, 겸직자 1명.
+// edit로 행을 바꿀 수 있다 (열: 학부, 학과, 팀명, 과제명, 팀원, 학번, 팀순서).
+func rosterFile(t *testing.T, edit func([][]any) [][]any) []byte {
+	var rows [][]any
+	order := 0
+	for f, field := range fieldNames {
+		for n := 1; n <= teamsPerField; n++ {
+			order++
+			members := 4
+			if f == 3 && n == teamsPerField {
+				members = 1
+			}
+			for m := 1; m <= members; m++ {
+				rows = append(rows, []any{field, "학과", fmt.Sprintf("팀%02d", n), "과제", memberName(f+1, n, m), studentNo(f+1, n, m), order})
+			}
+			if (f == 0 && n == 3) || (f == 1 && n == 1) {
+				rows = append(rows, []any{field, "학과", fmt.Sprintf("팀%02d", n), "과제", "겸직자", multiNo, order})
+			}
 		}
 	}
+	if edit != nil {
+		rows = edit(rows)
+	}
+	x := excelize.NewFile()
+	header := []any{"학부", "학과", "팀명", "과제명", "팀원", "학번", "팀순서"}
+	must(t, x.SetSheetRow("Sheet1", "A1", &header))
 	for i, r := range rows {
-		cell, _ := excelize.CoordinatesToCellName(1, i+1)
-		must(t, f.SetSheetRow("Sheet1", cell, &r))
+		cell, _ := excelize.CoordinatesToCellName(1, i+2)
+		must(t, x.SetSheetRow("Sheet1", cell, &r))
 	}
 	var buf bytes.Buffer
-	must(t, f.Write(&buf))
+	must(t, x.Write(&buf))
 	return buf.Bytes()
 }
 
@@ -302,62 +379,71 @@ func score(c, t, f int) map[string]any {
 	return map[string]any{"creativity": c, "technical": t, "feasibility": f}
 }
 
-// teamIDs[분야][팀 번호] = 팀 id
-func teamIDs(t *testing.T, db *pgxpool.Pool, ctx context.Context) map[int]map[int]int64 {
-	rows, err := db.Query(ctx, `SELECT field_id, name, id FROM teams`)
-	must(t, err)
-	defer rows.Close()
-	out := map[int]map[int]int64{}
-	for rows.Next() {
-		var field int
-		var name string
-		var id int64
-		must(t, rows.Scan(&field, &name, &id))
-		var n int
-		fmt.Sscanf(name, "팀%d", &n)
-		if out[field] == nil {
-			out[field] = map[int]int64{}
+func smartResults(t *testing.T, admin *client) map[string]string {
+	var res struct {
+		Teams []struct {
+			FieldID, Count, MaxCount, Rank int64
+			TeamName                       string
+			Average                        *float64
+			Tied                           bool
 		}
-		out[field][n] = id
 	}
-	return out
+	admin.expect(200, "GET", "/api/admin/results", nil, &res)
+	got := map[string]string{}
+	for _, r := range res.Teams {
+		if r.FieldID == 1 && r.Average != nil {
+			got[r.TeamName] = fmt.Sprintf("평균%.0f 인원%d/%d 순위%d 공동%v", *r.Average, r.Count, r.MaxCount, r.Rank, r.Tied)
+		}
+	}
+	return got
 }
 
-func studentID(t *testing.T, db *pgxpool.Pool, ctx context.Context, no string) int64 {
+func judgeID(t *testing.T, db *pgxpool.Pool, ctx context.Context, no string) int64 {
 	var id int64
-	must(t, db.QueryRow(ctx, `SELECT id FROM students WHERE student_no = $1`, no).Scan(&id))
+	must(t, db.QueryRow(ctx, `SELECT id FROM judges WHERE student_no = $1`, no).Scan(&id))
 	return id
 }
 
 type client struct {
-	t        *testing.T
-	base     string
-	token    string
-	username string
-	password string
+	t         *testing.T
+	base      string
+	session   struct{ Token string }
+	studentNo string
+	status    int
+	lastError string
 }
 
-func newStudent(t *testing.T, base, no string) *client {
-	c := &client{t: t, base: base}
-	c.login(no, "1111")
+// judgeTry는 심사단 로그인을 시도한다 (여러 고루틴에서 동시에 부를 수 있게 t를 쓰지 않는다).
+func judgeTry(base string, teamID int64, no, name string) *client {
+	c := &client{base: base, studentNo: no}
+	b, _ := json.Marshal(map[string]any{"teamId": teamID, "studentNo": no, "name": name})
+	resp, err := http.Post(base+"/api/auth/judge", "application/json", bytes.NewReader(b))
+	if err != nil {
+		c.lastError = err.Error()
+		return c
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	var out struct{ Token, Error string }
+	_ = json.Unmarshal(body, &out)
+	c.status, c.session.Token, c.lastError = resp.StatusCode, out.Token, out.Error
 	return c
 }
 
-func (c *client) login(username, password string) {
-	var resp struct{ Token string }
-	c.expect(200, "POST", "/api/auth/login", map[string]string{"username": username, "password": password}, &resp)
-	c.token, c.username, c.password = resp.Token, username, password
-}
-
-func (c *client) changePassword() {
-	c.expect(204, "POST", "/api/auth/password", map[string]string{"current": c.password, "new": "pw-" + c.username, "confirm": "pw-" + c.username}, nil)
-	c.password = "pw-" + c.username
+func judge(t *testing.T, base string, teamID int64, no, name string, want int) *client {
+	t.Helper()
+	c := judgeTry(base, teamID, no, name)
+	c.t = t
+	if c.status != want {
+		t.Fatalf("심사단 로그인 %s: 상태 %d (기대 %d) %s", no, c.status, want, c.lastError)
+	}
+	return c
 }
 
 func (c *client) send(req *http.Request, want int, out any) []byte {
 	c.t.Helper()
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.session.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.session.Token)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	must(c.t, err)
@@ -388,11 +474,11 @@ func (c *client) upload(want int, path string, file []byte, token string, out an
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("file", "roster.xlsx")
-	fw.Write(file)
+	_, _ = fw.Write(file)
 	if token != "" {
-		mw.WriteField("token", token)
+		_ = mw.WriteField("token", token)
 	}
-	mw.Close()
+	_ = mw.Close()
 	req, _ := http.NewRequest("POST", c.base+path, &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	c.send(req, want, out)

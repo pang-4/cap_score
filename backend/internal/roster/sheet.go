@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -13,105 +14,175 @@ import (
 	"simsa/internal/httpx"
 )
 
+const maxCellLen = 100
+
+// 명단 엑셀의 열. 제목으로 찾으므로 순서는 상관없고, 학과·과제명 등 다른 열은 무시한다.
 const (
-	teamsPerField  = 20
-	membersPerTeam = 2
-	maxCellLen     = 100
+	colField  = "학부"
+	colTeam   = "팀명"
+	colMember = "팀원"
+	colNo     = "학번"
+	colOrder  = "팀순서"
 )
 
-var columns = []string{"팀", "작품 이름", "학번", "성명"}
+var requiredColumns = []string{colField, colTeam, colMember, colNo, colOrder}
 
-// row는 엑셀 한 줄 = 학생 한 명.
+// row는 엑셀 한 줄 = 팀원 한 명.
 type row struct {
-	line                           int
-	team, project, studentNo, name string
+	line            int
+	fieldID         int64
+	field, team     string
+	studentNo, name string
+	order           int
 }
 
 func templateBook() *export.Book {
 	b := export.NewBook("명단 양식")
-	b.Sheet("명단", columns...)
+	b.Sheet("명단", colField, "학과", colTeam, "과제명", colMember, colNo, colOrder)
 	return b
 }
 
-// parseSheet는 첫 번째 시트를 읽는다. 파일을 아예 못 읽으면 err, 내용 문제는 problems로 돌려준다.
-func parseSheet(r io.Reader) (rows []row, problems []string, err error) {
+// fieldKey는 학부 이름 비교용 키다. "AI.SW", "AI·SW", "ai sw"를 같은 학부로 본다.
+func fieldKey(name string) string {
+	return strings.ToUpper(strings.Map(func(r rune) rune {
+		if strings.ContainsRune(".·・ -_", r) {
+			return -1
+		}
+		return r
+	}, name))
+}
+
+// numberText는 엑셀이 숫자로 저장한 학번·순서(예: 2.023021091E9)를 정수 문자열로 바꾼다.
+func numberText(s string) string {
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f == float64(int64(f)) && strings.ContainsAny(s, ".eE") {
+		return strconv.FormatInt(int64(f), 10)
+	}
+	return s
+}
+
+// parseSheet는 첫 번째 시트를 읽는다. 파일을 못 읽으면 err, 내용 문제는 problems로 돌려준다.
+func parseSheet(r io.Reader, fieldIDs map[string]int64) (rows []row, problems []string, err error) {
 	f, err := excelize.OpenReader(r)
 	if err != nil {
-		return nil, nil, httpx.BadRequest("엑셀 파일을 읽을 수 없습니다. 양식 파일(.xlsx)을 사용하세요.")
+		return nil, nil, httpx.BadRequest("엑셀 파일을 읽을 수 없습니다. .xlsx 파일인지 확인하세요.")
 	}
 	defer f.Close()
-
 	all, err := f.GetRows(f.GetSheetList()[0])
-	if err != nil {
+	if err != nil || len(all) == 0 {
 		return nil, nil, httpx.BadRequest("엑셀 파일을 읽을 수 없습니다.")
 	}
-	if len(all) == 0 || !slices.Equal(trimAll(pad(all[0])), columns) {
-		return nil, []string{"첫 줄 제목이 양식과 다릅니다: " + strings.Join(columns, ", ")}, nil
+
+	index := map[string]int{}
+	for i, h := range all[0] {
+		index[strings.TrimSpace(h)] = i
+	}
+	var missing []string
+	for _, c := range requiredColumns {
+		if _, ok := index[c]; !ok {
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, []string{"첫 줄에 이 제목이 없습니다: " + strings.Join(missing, ", ")}, nil
 	}
 
 	for i, cells := range all[1:] {
-		c := trimAll(pad(cells))
-		if strings.Join(c, "") == "" {
-			continue // 빈 줄은 건너뛴다
+		get := func(col string) string {
+			if j := index[col]; j < len(cells) {
+				return numberText(strings.TrimSpace(cells[j]))
+			}
+			return ""
 		}
+		values := []string{get(colField), get(colTeam), get(colMember), get(colNo), get(colOrder)}
 		line := i + 2
-		if slices.Contains(c, "") {
+		switch {
+		case strings.Join(values, "") == "":
+			continue // 빈 줄
+		case slices.Contains(values, ""):
 			problems = append(problems, fmt.Sprintf("%d번째 줄: 빈칸이 있습니다.", line))
 			continue
-		}
-		if slices.ContainsFunc(c, func(v string) bool { return utf8.RuneCountInString(v) > maxCellLen }) {
+		case slices.ContainsFunc(values, func(v string) bool { return utf8.RuneCountInString(v) > maxCellLen }):
 			problems = append(problems, fmt.Sprintf("%d번째 줄: 글자 수가 너무 많습니다.", line))
 			continue
 		}
-		rows = append(rows, row{line: line, team: c[0], project: c[1], studentNo: c[2], name: c[3]})
+		fieldID, ok := fieldIDs[fieldKey(values[0])]
+		if !ok {
+			problems = append(problems, fmt.Sprintf("%d번째 줄: 없는 학부입니다 (%s).", line, values[0]))
+			continue
+		}
+		order, err := strconv.Atoi(values[4])
+		if err != nil || order <= 0 {
+			problems = append(problems, fmt.Sprintf("%d번째 줄: 팀순서는 1 이상의 정수여야 합니다 (%s).", line, values[4]))
+			continue
+		}
+		rows = append(rows, row{line: line, fieldID: fieldID, field: values[0], team: values[1],
+			name: values[2], studentNo: values[3], order: order})
 	}
 	return rows, problems, nil
 }
 
-func pad(cells []string) []string {
-	out := make([]string, len(columns))
-	copy(out, cells)
-	return out
+type teamKey struct {
+	fieldID int64
+	name    string
 }
 
-func trimAll(cells []string) []string {
-	for i := range cells {
-		cells[i] = strings.TrimSpace(cells[i])
-	}
-	return cells
-}
-
-// validate는 분야 하나의 명단 규칙을 검사한다. takenNos는 다른 분야에 이미 있는 학번.
-func validate(rows []row, takenNos map[string]bool) []string {
-	var problems []string
-	seen := map[string]int{}
-	members := map[string]int{}
-	projects := map[string]string{}
+// check는 명단 규칙을 검사한다. problems가 있으면 반영할 수 없고, warnings는 알려주기만 한다.
+func check(rows []row) (problems, warnings []string) {
+	orderOf := map[teamKey]int{}
+	teamAt := map[[2]int64]string{} // (학부, 팀순서) → 팀명
+	inTeam := map[teamKey]map[string]bool{}
+	names := map[string]map[string]bool{}
+	teamsOf := map[string]map[teamKey]bool{}
 
 	for _, r := range rows {
-		if first, dup := seen[r.studentNo]; dup {
-			problems = append(problems, fmt.Sprintf("%d번째 줄: 학번 %s가 %d번째 줄과 겹칩니다.", r.line, r.studentNo, first))
+		k := teamKey{r.fieldID, r.team}
+		if o, ok := orderOf[k]; ok && o != r.order {
+			problems = append(problems, fmt.Sprintf("%d번째 줄: %s 팀의 팀순서가 위 줄(%d)과 다릅니다.", r.line, r.team, o))
 		}
-		seen[r.studentNo] = r.line
-		if takenNos[r.studentNo] {
-			problems = append(problems, fmt.Sprintf("%d번째 줄: 학번 %s는 다른 분야에 이미 등록되어 있습니다.", r.line, r.studentNo))
+		orderOf[k] = r.order
+		slot := [2]int64{r.fieldID, int64(r.order)}
+		if other, ok := teamAt[slot]; ok && other != r.team {
+			problems = append(problems, fmt.Sprintf("%d번째 줄: 팀순서 %d가 %s 팀과 겹칩니다.", r.line, r.order, other))
 		}
-		if p, ok := projects[r.team]; ok && p != r.project {
-			problems = append(problems, fmt.Sprintf("%d번째 줄: %s의 작품 이름이 위 줄과 다릅니다.", r.line, r.team))
+		teamAt[slot] = r.team
+
+		if inTeam[k] == nil {
+			inTeam[k] = map[string]bool{}
 		}
-		projects[r.team] = r.project
-		members[r.team]++
+		if inTeam[k][r.studentNo] {
+			problems = append(problems, fmt.Sprintf("%d번째 줄: %s 팀에 학번 %s가 두 번 있습니다.", r.line, r.team, r.studentNo))
+		}
+		inTeam[k][r.studentNo] = true
+
+		if names[r.studentNo] == nil {
+			names[r.studentNo], teamsOf[r.studentNo] = map[string]bool{}, map[teamKey]bool{}
+		}
+		names[r.studentNo][r.name] = true
+		teamsOf[r.studentNo][k] = true
 	}
 
-	for _, team := range sortedKeys(members) {
-		if members[team] != membersPerTeam {
-			problems = append(problems, fmt.Sprintf("%s: 학생이 %d명입니다 (%d명이어야 함).", team, members[team], membersPerTeam))
+	for _, no := range sortedKeys(names) {
+		if len(names[no]) > 1 {
+			warnings = append(warnings, fmt.Sprintf("학번 %s의 이름이 줄마다 다릅니다: %s (팀마다 그 줄의 이름으로 로그인)", no, strings.Join(sortedKeys(names[no]), ", ")))
 		}
 	}
-	if len(members) != teamsPerField {
-		problems = append(problems, fmt.Sprintf("팀이 %d개입니다 (%d개여야 함).", len(members), teamsPerField))
+	multi := 0
+	for _, teams := range teamsOf {
+		if len(teams) > 1 {
+			multi++
+		}
 	}
-	return problems
+	if multi > 0 {
+		warnings = append(warnings, fmt.Sprintf("여러 팀에 이름이 있는 학번 %d명: 이 사람들은 먼저 로그인한 한 팀에서만 심사단이 됩니다.", multi))
+	}
+	var small []string
+	for k, members := range inTeam {
+		if len(members) < 2 {
+			small = append(small, fmt.Sprintf("%s 팀은 팀원이 %d명이라 심사단도 %d명까지만 가능합니다.", k.name, len(members), len(members)))
+		}
+	}
+	slices.Sort(small)
+	return problems, append(warnings, small...)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

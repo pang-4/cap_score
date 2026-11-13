@@ -9,7 +9,7 @@ import { Operations } from './pages/admin/Operations'
 import { Results } from './pages/admin/Results'
 import { Roster } from './pages/admin/Roster'
 import { Voting } from './pages/admin/Voting'
-import { ChangePassword } from './pages/ChangePassword'
+import { AdminLogin } from './pages/AdminLogin'
 import { Home } from './pages/Home'
 import { Judge } from './pages/Judge'
 import { Login } from './pages/Login'
@@ -24,7 +24,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/login" element={<Login />} />
           <Route path="/vote" element={<Vote />} />
           <Route path="/judge" element={<Guard role="student"><Judge /></Guard>} />
-          <Route path="/judge/password" element={<Guard role="student" allowMustChange><ChangePassword /></Guard>} />
+          <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/admin" element={<Guard role="admin"><AdminLayout /></Guard>}>
             <Route index element={<Navigate to="roster" replace />} />
             <Route path="roster" element={<Roster />} />
