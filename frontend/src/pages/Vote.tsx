@@ -7,6 +7,7 @@ import { useAction, useLoad } from '../lib/hooks'
 import type { Options } from '../lib/types'
 
 const ranks = ['1위', '2위', '3위']
+const STAFF = 'staff' // 소속 목록의 "교직원" (학과 없음)
 const emptyPicks = () => ['', '', '']
 
 export function Vote() {
@@ -43,10 +44,13 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
     return <Alert tone="info">{options.voting === 'ready' ? '투표가 아직 시작되지 않았습니다.' : '투표가 종료되었습니다.'}</Alert>
   }
 
+  const staff = fieldId === STAFF
   const departments = options.fields.find((f) => String(f.id) === fieldId)?.departments ?? []
   const picksOf = (id: number) => picks[id] ?? emptyPicks()
   const allPicked = options.fields.every((f) => picksOf(f.id).every(Boolean))
-  const ready = departmentId && studentNo.trim() && name.trim() && allPicked
+  const ready = (staff || departmentId) && studentNo.trim() && name.trim() && allPicked
+  const departmentHint = staff ? '교직원은 학과를 선택하지 않습니다' : fieldId ? '학과 선택' : '학부를 먼저 선택하세요'
+
 
   const pick = (field: number, rank: number, team: string) => {
     const next = [...picksOf(field)]
@@ -57,9 +61,10 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const body = {
+      voterType: staff ? 'staff' : 'student',
       studentNo: studentNo.trim(),
       name: name.trim(),
-      departmentId: Number(departmentId),
+      departmentId: staff ? 0 : Number(departmentId),
       choices: options.fields.map((f) => ({ fieldId: f.id, teamIds: picksOf(f.id).map(Number) })),
     }
     action.run(() => api.send('POST', '/vote', body).then(onDone))
@@ -67,23 +72,23 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
 
   return (
     <form className="stack" onSubmit={submit}>
-      <Card title="1. 내 정보">
+      <Card title="내 정보">
         <div className="stack">
           <SelectField label="학부" placeholder="학부 선택" value={fieldId}
-            options={options.fields.map((f) => ({ value: f.id, label: f.name }))}
+            options={[...options.fields.map((f) => ({ value: f.id, label: f.name })), { value: STAFF, label: '교직원' }]}
             onChange={(e) => { setFieldId(e.target.value); setDepartmentId('') }} />
-          <SelectField label="학과" placeholder={fieldId ? '학과 선택' : '학부를 먼저 선택하세요'} value={departmentId}
-            disabled={!fieldId} options={departments.map((d) => ({ value: d.id, label: d.name }))}
+          <SelectField label="학과" placeholder={departmentHint} value={departmentId}
+            disabled={!fieldId || staff} options={departments.map((d) => ({ value: d.id, label: d.name }))}
             onChange={(e) => setDepartmentId(e.target.value)} />
-          <TextField label="학번" value={studentNo} onChange={(e) => setStudentNo(e.target.value)} autoComplete="off" />
+          <TextField label="학번 / 사번" value={studentNo} onChange={(e) => setStudentNo(e.target.value)} autoComplete="off" />
           <TextField label="이름" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
         </div>
       </Card>
 
-      {options.fields.map((field, i) => {
+      {options.fields.map((field) => {
         const chosen = picksOf(field.id)
         return (
-          <Card key={field.id} title={`${i + 2}. ${field.name} 작품`}>
+          <Card key={field.id} title={`${field.name} 작품`}>
             <div className="stack">
               {ranks.map((label, rank) => (
                 <SelectField key={label} label={label} placeholder="팀 선택" value={chosen[rank]}

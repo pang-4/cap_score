@@ -149,15 +149,19 @@ INSERT INTO departments (field_id, name, sort_order) VALUES
     (4, '실용음악과', 8),
     (4, '연극영상학과', 9);
 
--- 온라인 투표 1건 (4개 학부 × 1·2·3위 = 선택 12개)
+-- 온라인 투표 1건 (4개 학부 × 1·2·3위 = 선택 12개). 학생 또는 교직원
 CREATE TABLE votes (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    voter_student_no  text NOT NULL UNIQUE CHECK (btrim(voter_student_no) <> ''),  -- 학번 1개당 1회 투표
+    voter_type        text NOT NULL DEFAULT 'student' CHECK (voter_type IN ('student', 'staff')),  -- 학생 / 교직원
+    voter_student_no  text NOT NULL UNIQUE CHECK (btrim(voter_student_no) <> ''),  -- 학번(교직원은 사번) 1개당 1회 투표
     voter_name        text NOT NULL CHECK (btrim(voter_name) <> ''),
-    voter_field_id    smallint NOT NULL,
-    department_id     bigint NOT NULL,
+    voter_field_id    smallint,
+    department_id     bigint,
     created_at        timestamptz NOT NULL DEFAULT now(),
-    FOREIGN KEY (department_id, voter_field_id) REFERENCES departments(id, field_id)  -- 고른 학부의 학과만
+    FOREIGN KEY (department_id, voter_field_id) REFERENCES departments(id, field_id),  -- 고른 학부의 학과만
+    -- 학생은 학부·학과가 꼭 있고, 교직원은 없다
+    CHECK ((voter_type = 'student' AND voter_field_id IS NOT NULL AND department_id IS NOT NULL)
+        OR (voter_type = 'staff'   AND voter_field_id IS NULL     AND department_id IS NULL))
 );
 
 CREATE TABLE vote_choices (

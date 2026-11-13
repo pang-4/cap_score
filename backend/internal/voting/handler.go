@@ -83,20 +83,39 @@ type fieldChoice struct {
 	TeamIDs []int64 `json:"teamIds"` // 1위, 2위, 3위 순서
 }
 
+const (
+	voterStudent = "student"
+	voterStaff   = "staff" // 교직원: 학부·학과 없이 사번·이름만
+)
+
 type voteRequest struct {
+	VoterType    string        `json:"voterType"` // 비우면 학생
 	StudentNo    string        `json:"studentNo"`
 	Name         string        `json:"name"`
-	DepartmentID int64         `json:"departmentId"`
+	DepartmentID int64         `json:"departmentId"` // 학생만 (교직원은 0)
 	Choices      []fieldChoice `json:"choices"`
 }
 
 func (req *voteRequest) normalize() error {
 	req.StudentNo, req.Name = strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Name)
-	if req.StudentNo == "" || req.Name == "" || req.DepartmentID <= 0 {
-		return httpx.BadRequest("학과, 학번, 이름을 모두 입력하세요.")
+	switch req.VoterType {
+	case "", voterStudent:
+		req.VoterType = voterStudent
+		if req.DepartmentID <= 0 {
+			return httpx.BadRequest("학과를 선택하세요.")
+		}
+	case voterStaff:
+		if req.DepartmentID != 0 {
+			return httpx.BadRequest("교직원은 학과를 선택하지 않습니다.")
+		}
+	default:
+		return httpx.BadRequest("소속을 다시 선택하세요.")
+	}
+	if req.StudentNo == "" || req.Name == "" {
+		return httpx.BadRequest("학번 / 사번과 이름을 모두 입력하세요.")
 	}
 	if utf8.RuneCountInString(req.StudentNo) > maxVoterText || utf8.RuneCountInString(req.Name) > maxVoterText {
-		return httpx.BadRequest("학번 또는 이름이 너무 깁니다.")
+		return httpx.BadRequest("학번 / 사번 또는 이름이 너무 깁니다.")
 	}
 	var fields []int64
 	for _, c := range req.Choices {
@@ -109,6 +128,22 @@ func (req *voteRequest) normalize() error {
 		}
 	}
 	return nil
+}
+
+// insertVoter는 투표자를 저장한다. 학생은 고른 학과로 학부를 정하고, 교직원은 학부·학과 없이 저장한다.
+func insertVoter(ctx context.Context, tx pgx.Tx, req voteRequest) (int64, error) {
+	var id int64
+	if req.VoterType == voterStaff {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO votes (voter_type, voter_student_no, voter_name) VALUES ('staff', $1, $2) RETURNING id`,
+			req.StudentNo, req.Name).Scan(&id)
+		return id, err
+	}
+	err := tx.QueryRow(ctx, `
+		INSERT INTO votes (voter_type, voter_student_no, voter_name, voter_field_id, department_id)
+		SELECT 'student', $1, $2, field_id, id FROM departments WHERE id = $3
+		RETURNING id`, req.StudentNo, req.Name, req.DepartmentID).Scan(&id)
+	return id, err
 }
 
 func hasDuplicate(ids []int64) bool {
@@ -157,16 +192,12 @@ func (h *Handler) vote(w http.ResponseWriter, r *http.Request) {
 			return httpx.BadRequest("모든 학부의 1·2·3위를 고르세요.")
 		}
 
-		var voteID int64
-		err = tx.QueryRow(ctx, `
-			INSERT INTO votes (voter_student_no, voter_name, voter_field_id, department_id)
-			SELECT $1, $2, field_id, id FROM departments WHERE id = $3
-			RETURNING id`, req.StudentNo, req.Name, req.DepartmentID).Scan(&voteID)
+		voteID, err := insertVoter(ctx, tx, req)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return httpx.BadRequest("학과를 다시 선택하세요.")
 		case ops.IsUniqueViolation(err, "votes_voter_student_no_key"):
-			return httpx.Conflict("이미 투표한 학번입니다.")
+			return httpx.Conflict("이미 투표한 학번 / 사번입니다.")
 		case err != nil:
 			return err
 		}
@@ -306,13 +337,16 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 // addVoters는 투표한 사람 명단(투표 순서대로)을 시트로 넣는다.
 func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	rows, err := h.db.Query(ctx, `
-		SELECT v.voter_student_no, v.voter_name, f.name, d.name, to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
-		FROM votes v JOIN departments d ON d.id = v.department_id JOIN fields f ON f.id = v.voter_field_id
+		SELECT v.voter_student_no, v.voter_name, COALESCE(f.name, '교직원'), COALESCE(d.name, '-'),
+		       to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
+		FROM votes v
+		LEFT JOIN departments d ON d.id = v.department_id
+		LEFT JOIN fields f ON f.id = v.voter_field_id
 		ORDER BY v.created_at`)
 	if err != nil {
 		return err
 	}
-	voters := b.Sheet("투표자 명단", "학번", "이름", "학부", "학과", "투표 시각")
+	voters := b.Sheet("투표자 명단", "학번 / 사번", "이름", "소속", "학과", "투표 시각")
 	var no, name, field, dept, at string
 	_, err = pgx.ForEachRow(rows, []any{&no, &name, &field, &dept, &at}, func() error {
 		voters.Add(no, name, field, dept, at)

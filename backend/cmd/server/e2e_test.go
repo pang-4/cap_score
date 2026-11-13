@@ -215,6 +215,16 @@ func TestE2E(t *testing.T) {
 	public.expect(409, "POST", "/api/vote", ballot(" V001 ", normal), nil)
 	public.expect(400, "POST", "/api/vote", ballot("V003", func(i int) []int64 { ids := normal(i); ids[2] = ids[0]; return ids }), nil)
 	public.expect(400, "POST", "/api/vote", ballot("V004", func(i int) []int64 { return normal((i + 1) % len(opts.Fields)) }), nil)
+	staff := ballot("S001", normal)
+	delete(staff, "departmentId")
+	staff["voterType"] = "staff"
+	public.expect(204, "POST", "/api/vote", staff, nil) // 교직원: 학과 없이 투표
+	public.expect(409, "POST", "/api/vote", staff, nil) // 같은 사번 다시 투표 불가
+	staff["studentNo"], staff["departmentId"] = "S002", opts.Fields[0].Departments[0].ID
+	public.expect(400, "POST", "/api/vote", staff, nil) // 교직원은 학과를 고를 수 없음
+	noDept := ballot("V009", normal)
+	delete(noDept, "departmentId")
+	public.expect(400, "POST", "/api/vote", noDept, nil) // 학생은 학과 필수
 	admin.expect(200, "POST", "/api/admin/voting/close", nil, nil)
 	public.expect(409, "POST", "/api/vote", ballot("V005", normal), nil)
 	admin.expect(200, "POST", "/api/admin/voting/open", nil, nil)
@@ -224,7 +234,7 @@ func TestE2E(t *testing.T) {
 		Teams  []struct{ First, Second, Rank int64 }
 	}
 	admin.expect(200, "GET", "/api/admin/voting/results", nil, &votes)
-	if votes.Voters != 3 || votes.Teams[0].First != 3 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 3 {
+	if votes.Voters != 4 || votes.Teams[0].First != 4 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 4 {
 		t.Fatalf("투표 집계 이상: voters=%d %+v", votes.Voters, votes.Teams[:3])
 	}
 
