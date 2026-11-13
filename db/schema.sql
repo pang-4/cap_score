@@ -91,11 +91,61 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_expires_at_idx ON sessions(expires_at);
 
--- 일반인 투표 1건 (4개 분야 × 1·2·3위 = 선택 12개)
+-- 학과 (학부 = 분야, 일반 투표자가 소속 선택에 사용)
+CREATE TABLE departments (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    field_id    smallint NOT NULL REFERENCES fields(id),
+    name        text NOT NULL,
+    sort_order  smallint NOT NULL DEFAULT 0,
+    UNIQUE (field_id, name),
+    UNIQUE (id, field_id)
+);
+
+INSERT INTO departments (field_id, name, sort_order) VALUES
+    (1, '기계공학과',           1),
+    (1, '산업경영공학과',       2),
+    (1, '전기공학과',           3),
+    (1, '토목공학과',           4),
+    (1, '지적공간정보학과',     5),
+    (1, '드론정보공학과',       6),
+    (1, '산학AI융합지원센터',   7),
+    (2, 'AI게임소프트웨어학과', 1),
+    (2, '컴퓨터공학과',         2),
+    (2, '컴퓨터보안공학과',     3),
+    (2, '전자공학과',           4),
+    (2, '정보통신공학과',       5),
+    (2, 'AI 빅데이터학과(조기취업계약학과)', 6),
+    (2, 'AI 융합서비스학과(조기취업계약학과)', 7),
+    (3, '경영학과', 1),
+    (3, '세무회계과', 2),
+    (3, '부동산경영과', 3),
+    (3, '사회복지과', 4),
+    (3, '공공행정서비스과', 5),
+    (3, '항공서비스과', 6),
+    (3, '중국어비즈니스과', 7),
+    (3, '일본어과', 8),
+    (3, '문예창작과', 9),
+    (3, '유아교육학과', 10),
+    (3, '청소년교육상담과', 11),
+    (4, '산업디자인학과', 1),
+    (4, '패션·리빙디자인과', 2),
+    (4, '커뮤니케이션디자인과', 3),
+    (4, 'AI미디어디자인학과', 4),
+    (4, '사회체육과', 5),
+    (4, '뷰티매니지먼트과 방송스타일디렉터전공', 6),
+    (4, '보건의료정보과', 7),
+    (4, '실용음악과', 8),
+    (4, '연극영상학과', 9);
+
+-- 일반 투표 1건 (4개 학부 × 1·2·3위 = 선택 12개)
 CREATE TABLE votes (
-    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    voter_token   uuid NOT NULL UNIQUE,      -- 브라우저에 저장하는 투표 기록, 같은 브라우저 재투표 방지
-    created_at    timestamptz NOT NULL DEFAULT now()
+    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    voter_student_no  text NOT NULL UNIQUE CHECK (btrim(voter_student_no) <> ''),  -- 학번 1개당 1회 투표
+    voter_name        text NOT NULL CHECK (btrim(voter_name) <> ''),
+    voter_field_id    smallint NOT NULL,
+    department_id     bigint NOT NULL,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (department_id, voter_field_id) REFERENCES departments(id, field_id)  -- 고른 학부의 학과만
 );
 
 CREATE TABLE vote_choices (

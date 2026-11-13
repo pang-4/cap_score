@@ -22,3 +22,6 @@ backups/
 
 # 예시 파일은 올림
 !.env.example
+
+# 로컬 진행 메모
+진행사항.md
