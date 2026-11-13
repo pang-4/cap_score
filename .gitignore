@@ -1,0 +1,24 @@
+# 환경 변수·비밀값
+.env
+.env.*
+
+# 프론트엔드
+node_modules/
+dist/
+build/
+
+# 백엔드
+/bin/
+*.exe
+
+# 백업·로그
+backups/
+*.log
+
+# 기타
+.DS_Store
+.idea/
+.vscode/
+
+# 예시 파일은 올림
+!.env.example
