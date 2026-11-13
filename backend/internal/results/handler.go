@@ -75,35 +75,41 @@ func (h *Handler) load(ctx context.Context) ([]TeamResult, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[TeamResult])
 }
 
-type summary struct {
-	Name     string `json:"name"`
-	Count    int64  `json:"count"`
-	MaxCount int64  `json:"maxCount"`
+// Submission은 분야별 최종 제출 건수 (제출한 학생 수 / 등록된 학생 수).
+type Submission struct {
+	Name      string `json:"name"`
+	Submitted int64  `json:"submitted"`
+	Students  int64  `json:"students"`
 }
 
-// summarize는 분야별·전체 평가 인원 합계를 만든다 (예: 분야 760건 중, 전체 3,040건 중).
-func summarize(teams []TeamResult) (fields []summary, total summary) {
-	total.Name = "전체"
-	index := map[int64]int{}
-	for _, t := range teams {
-		i, ok := index[t.FieldID]
-		if !ok {
-			i = len(fields)
-			index[t.FieldID] = i
-			fields = append(fields, summary{Name: t.FieldName})
-		}
-		fields[i].Count += t.Count
-		fields[i].MaxCount += t.MaxCount
-		total.Count += t.Count
-		total.MaxCount += t.MaxCount
+// submissions는 분야별 제출 건수와 맨 끝에 전체 합계를 돌려준다.
+func (h *Handler) submissions(ctx context.Context) ([]Submission, error) {
+	rows, err := h.db.Query(ctx, `
+		SELECT f.name, count(s.submitted_at), count(s.id)
+		FROM fields f
+		LEFT JOIN teams t ON t.field_id = f.id
+		LEFT JOIN students s ON s.team_id = t.id
+		GROUP BY f.id ORDER BY f.sort_order`)
+	if err != nil {
+		return nil, err
 	}
-	return fields, total
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Submission])
+	total := Submission{Name: "전체"}
+	for _, f := range list {
+		total.Submitted += f.Submitted
+		total.Students += f.Students
+	}
+	return append(list, total), err
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	teams, err := h.load(r.Context())
-	fields, total := summarize(teams)
-	httpx.Respond(w, map[string]any{"teams": teams, "fields": fields, "total": total}, err)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	subs, err := h.submissions(r.Context())
+	httpx.Respond(w, map[string]any{"teams": teams, "submissions": subs}, err)
 }
 
 func (h *Handler) book(r *http.Request) (*export.Book, error) {
@@ -111,11 +117,14 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := export.NewBook("심사 결과")
-	sum := b.Sheet("요약", "분야", "유효 평가", "최대 평가")
-	fields, total := summarize(teams)
-	for _, f := range append(fields, total) {
-		sum.Add(f.Name, f.Count, f.MaxCount)
+	subs, err := h.submissions(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	b := export.NewBook("학생 심사 결과")
+	sum := b.Sheet("제출 건수", "분야", "제출", "등록 학생")
+	for _, f := range subs {
+		sum.Add(f.Name, f.Submitted, f.Students)
 	}
 	for _, t := range teams {
 		rank := fmt.Sprint(t.Rank)

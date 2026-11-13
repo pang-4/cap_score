@@ -12,7 +12,7 @@ fields (분야 4개)
 
 admins (관리자 1명)        system_state (심사·투표·결과 확정 상태, 1행)
 fields └─ departments (학부별 학과)
-votes (일반 투표, 학번 1개당 1건) └─ vote_choices (학부 4 × 1·2·3위 = 12행/투표)
+votes (온라인 투표, 학번 1개당 1건) └─ vote_choices (학부 4 × 1·2·3위 = 12행/투표)
 audit_logs (이력)          backups (백업 기록)
 ```
 
@@ -72,7 +72,7 @@ audit_logs (이력)          backups (백업 기록)
 | field_id | 소속 학부 (학부 = 심사 분야) |
 | name, sort_order | 학과 이름, 리스트 표시 순서 |
 
-### votes / vote_choices — 일반 투표
+### votes / vote_choices — 온라인 투표
 | 열 | 설명 |
 |---|---|
 | votes.voter_student_no | 투표자 학번. **같은 학번은 한 번만** (형식 검사 없음, 빈칸만 금지) |

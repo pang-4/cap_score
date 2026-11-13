@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"simsa/internal/results"
 	"simsa/internal/roster"
 	"simsa/internal/voting"
+	"simsa/internal/web"
 )
 
 const maxDBConns = 20
@@ -88,7 +90,25 @@ func newHandler(ctx context.Context, db *pgxpool.Pool, cfg config.Config) (http.
 	judging.NewHandler(db, runner).Routes(mux, authH)
 	results.NewHandler(db).Routes(mux, authH)
 	voting.NewHandler(db, runner).Routes(mux, authH)
+	mux.Handle("/", fallback(cfg.FrontendDir))
 	return httpx.Secure(mux), nil
+}
+
+// fallback은 위에 등록되지 않은 주소를 처리한다: 없는 API는 JSON 404, 그 밖의 GET은 화면 파일.
+func fallback(frontendDir string) http.Handler {
+	site := http.NotFoundHandler()
+	if web.Available(frontendDir) {
+		site = web.Handler(frontendDir)
+	} else {
+		log.Printf("화면 파일(%s)이 없어 API만 엽니다. 화면은 frontend에서 npm run build로 만듭니다.", frontendDir)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			httpx.Error(w, http.StatusNotFound, "없는 주소입니다.")
+			return
+		}
+		site.ServeHTTP(w, r)
+	})
 }
 
 // openDB는 연결을 미리 열어 두고 재사용하는 커넥션 풀을 만든다.

@@ -167,7 +167,7 @@ func TestE2E(t *testing.T) {
 		}
 	}
 
-	t.Log("일반 투표: 시작 전 불가 → 시작 → 정상 투표 → 같은 학번 거부 → 잘못된 선택 거부")
+	t.Log("온라인 투표: 시작 전 불가 → 시작 → 정상 투표 → 같은 학번 거부 → 잘못된 선택 거부")
 	public := &client{t: t, base: srv.URL}
 	var opts struct {
 		Fields []struct {

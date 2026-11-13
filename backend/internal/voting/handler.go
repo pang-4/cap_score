@@ -1,4 +1,4 @@
-// Package voting은 일반 투표(학부·학과·학번·이름 + 학부별 1·2·3위)와 관리자 투표 결과를 담당한다.
+// Package voting은 온라인 투표(학부·학과·학번·이름 + 학부별 1·2·3위)와 관리자 투표 결과를 담당한다.
 package voting
 
 import (
@@ -244,7 +244,7 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := export.NewBook("일반 투표 결과")
+	b := export.NewBook("온라인 투표 결과")
 	for _, t := range teams {
 		rank := fmt.Sprint(t.Rank)
 		if t.Tied {

@@ -12,6 +12,7 @@ type Config struct {
 	AdminPassword string
 	ListenAddr    string
 	BackupDir     string
+	FrontendDir   string
 }
 
 // Load는 환경 변수를 읽는다. .env 파일이 있으면 먼저 불러오되,
@@ -26,6 +27,10 @@ func Load() (Config, error) {
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 		ListenAddr:    os.Getenv("LISTEN_ADDR"),
 		BackupDir:     os.Getenv("BACKUP_DIR"),
+		FrontendDir:   os.Getenv("FRONTEND_DIR"),
+	}
+	if cfg.FrontendDir == "" {
+		cfg.FrontendDir = "../frontend/dist"
 	}
 	if cfg.BackupDir == "" {
 		cfg.BackupDir = "../backups"

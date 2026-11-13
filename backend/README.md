@@ -23,7 +23,7 @@ TEST_DATABASE_URL=postgres:///simsa_test go test ./cmd/server -run E2E -v
 | `internal/roster` | 명단 엑셀 양식·미리보기·승인 반영, 학생 수정, 비밀번호 초기화 |
 | `internal/judging` | 학생 점수 저장·제출, 진행 현황, 제출 해제, 평가 초기화 |
 | `internal/results` | 심사 결과 계산, 엑셀·PDF |
-| `internal/voting` | 일반 투표, 투표 결과, 엑셀·PDF |
+| `internal/voting` | 온라인 투표, 투표 결과, 엑셀·PDF |
 | `internal/admin` | 심사·투표 시작/종료, 결과 확정/해제 |
 | `internal/ops` | 공통: 트랜잭션 + 감사 로그, 변경 전 백업, 운영 상태 검사 |
 | `internal/export` | 공통: 엑셀·PDF 만들기 (수식 인젝션 방지, 한글 폰트) |

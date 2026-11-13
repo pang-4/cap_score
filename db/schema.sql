@@ -91,7 +91,7 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_expires_at_idx ON sessions(expires_at);
 
--- 학과 (학부 = 분야, 일반 투표자가 소속 선택에 사용)
+-- 학과 (학부 = 분야, 온라인 투표자가 소속 선택에 사용)
 CREATE TABLE departments (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     field_id    smallint NOT NULL REFERENCES fields(id),
@@ -137,7 +137,7 @@ INSERT INTO departments (field_id, name, sort_order) VALUES
     (4, '실용음악과', 8),
     (4, '연극영상학과', 9);
 
--- 일반 투표 1건 (4개 학부 × 1·2·3위 = 선택 12개)
+-- 온라인 투표 1건 (4개 학부 × 1·2·3위 = 선택 12개)
 CREATE TABLE votes (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     voter_student_no  text NOT NULL UNIQUE CHECK (btrim(voter_student_no) <> ''),  -- 학번 1개당 1회 투표
