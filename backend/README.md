@@ -39,7 +39,7 @@ TEST_DATABASE_URL=postgres:///simsa_test go test ./cmd/server -run E2E -v
 | `GET /api/judging` | 심사단 | 내 평가표 (같은 학부 다른 팀 + 저장된 점수 + 상태) |
 | `PUT /api/judging/evaluations/{teamId}` | 학생 | 점수 저장 (빈칸 허용) |
 | `POST /api/judging/submit` | 학생 | 최종 제출 |
-| `POST /api/vote` | 누구나 | 투표 (학번 1회) |
+| `POST /api/vote` | 누구나 | 투표 (학생·교직원은 학번/사번 1회, 산업체는 업체명+성명 1회) |
 | `GET /api/admin/state` | 관리자 | 심사·투표·확정 상태 |
 | `POST /api/admin/{judging,voting}/{open,close}` | 관리자 | 시작/종료 |
 | `POST /api/admin/results/{finalize,unfinalize}` | 관리자 | 결과 확정/해제 |
