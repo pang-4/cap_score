@@ -222,6 +222,16 @@ func TestE2E(t *testing.T) {
 	public.expect(409, "POST", "/api/vote", staff, nil) // 같은 사번 다시 투표 불가
 	staff["studentNo"], staff["departmentId"] = "S002", opts.Fields[0].Departments[0].ID
 	public.expect(400, "POST", "/api/vote", staff, nil) // 교직원은 학과를 고를 수 없음
+	industry := ballot("", normal)
+	delete(industry, "departmentId")
+	delete(industry, "studentNo")
+	industry["voterType"], industry["organization"], industry["name"] = "industry", "한빛기술", "김담당"
+	public.expect(204, "POST", "/api/vote", industry, nil) // 산업체: 업체명·성명만
+	public.expect(409, "POST", "/api/vote", industry, nil) // 같은 업체명+성명은 다시 불가
+	industry["name"] = "이담당"
+	public.expect(204, "POST", "/api/vote", industry, nil) // 같은 업체의 다른 사람은 가능
+	industry["studentNo"] = "X1"
+	public.expect(400, "POST", "/api/vote", industry, nil) // 산업체는 학번을 넣지 않음
 	noDept := ballot("V009", normal)
 	delete(noDept, "departmentId")
 	public.expect(400, "POST", "/api/vote", noDept, nil) // 학생은 학과 필수
@@ -234,7 +244,7 @@ func TestE2E(t *testing.T) {
 		Teams  []struct{ First, Second, Rank int64 }
 	}
 	admin.expect(200, "GET", "/api/admin/voting/results", nil, &votes)
-	if votes.Voters != 4 || votes.Teams[0].First != 4 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 4 {
+	if votes.Voters != 6 || votes.Teams[0].First != 6 || votes.Teams[0].Rank != 1 || votes.Teams[1].Second != 6 {
 		t.Fatalf("투표 집계 이상: voters=%d %+v", votes.Voters, votes.Teams[:3])
 	}
 

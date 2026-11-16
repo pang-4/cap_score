@@ -78,8 +78,9 @@ audit_logs (이력)          backups (백업 기록)
 ### votes / vote_choices — 온라인 투표
 | 열 | 설명 |
 |---|---|
-| votes.voter_type | `student`(학생) / `staff`(교직원). 교직원은 학부·학과 없음 (CHECK 제약) |
-| votes.voter_student_no | 투표자 학번(교직원은 사번). **같은 번호는 한 번만** (형식 검사 없음, 빈칸만 금지) |
+| votes.voter_type | `student`(학생) / `staff`(교직원) / `industry`(산업체). 교직원·산업체는 학부·학과 없음 (CHECK 제약) |
+| votes.voter_student_no | 학번·사번 (산업체는 없음). **같은 번호는 한 번만** (부분 UNIQUE 인덱스) |
+| votes.voter_org | 업체명 (산업체만). **업체명+성명은 한 번만** (부분 UNIQUE 인덱스) |
 | votes.voter_name | 투표자 이름 |
 | votes.voter_field_id, department_id | 고른 학부·학과 (고른 학부에 속한 학과만 가능) |
 | vote_choices (field_id, rank, team_id) | 학부별 1·2·3위 작품. 투표 1건 = 12행 |

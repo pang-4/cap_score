@@ -84,38 +84,33 @@ type fieldChoice struct {
 }
 
 const (
-	voterStudent = "student"
-	voterStaff   = "staff" // 교직원: 학부·학과 없이 사번·이름만
+	voterStudent  = "student"
+	voterStaff    = "staff"    // 교직원: 학부·학과 없이 사번·이름
+	voterIndustry = "industry" // 산업체: 학부·학과·학번 없이 업체명·성명
 )
 
 type voteRequest struct {
 	VoterType    string        `json:"voterType"` // 비우면 학생
-	StudentNo    string        `json:"studentNo"`
+	StudentNo    string        `json:"studentNo"` // 학번·사번 (산업체는 비움)
+	Organization string        `json:"organization"`
 	Name         string        `json:"name"`
-	DepartmentID int64         `json:"departmentId"` // 학생만 (교직원은 0)
+	DepartmentID int64         `json:"departmentId"` // 학생만 (교직원·산업체는 0)
 	Choices      []fieldChoice `json:"choices"`
 }
 
 func (req *voteRequest) normalize() error {
-	req.StudentNo, req.Name = strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Name)
-	switch req.VoterType {
-	case "", voterStudent:
+	req.StudentNo, req.Organization, req.Name =
+		strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Organization), strings.TrimSpace(req.Name)
+	if req.VoterType == "" {
 		req.VoterType = voterStudent
-		if req.DepartmentID <= 0 {
-			return httpx.BadRequest("학과를 선택하세요.")
-		}
-	case voterStaff:
-		if req.DepartmentID != 0 {
-			return httpx.BadRequest("교직원은 학과를 선택하지 않습니다.")
-		}
-	default:
-		return httpx.BadRequest("소속을 다시 선택하세요.")
 	}
-	if req.StudentNo == "" || req.Name == "" {
-		return httpx.BadRequest("학번 / 사번과 이름을 모두 입력하세요.")
+	if err := req.checkIdentity(); err != nil {
+		return err
 	}
-	if utf8.RuneCountInString(req.StudentNo) > maxVoterText || utf8.RuneCountInString(req.Name) > maxVoterText {
-		return httpx.BadRequest("학번 / 사번 또는 이름이 너무 깁니다.")
+	if slices.ContainsFunc([]string{req.StudentNo, req.Organization, req.Name}, func(v string) bool {
+		return utf8.RuneCountInString(v) > maxVoterText
+	}) {
+		return httpx.BadRequest("입력한 내용이 너무 깁니다.")
 	}
 	var fields []int64
 	for _, c := range req.Choices {
@@ -130,19 +125,51 @@ func (req *voteRequest) normalize() error {
 	return nil
 }
 
-// insertVoter는 투표자를 저장한다. 학생은 고른 학과로 학부를 정하고, 교직원은 학부·학과 없이 저장한다.
+// checkIdentity는 소속별로 필요한 항목만 들어왔는지 확인한다.
+func (req *voteRequest) checkIdentity() error {
+	switch req.VoterType {
+	case voterStudent:
+		if req.DepartmentID <= 0 {
+			return httpx.BadRequest("학과를 선택하세요.")
+		}
+	case voterStaff, voterIndustry:
+		if req.DepartmentID != 0 {
+			return httpx.BadRequest("교직원·산업체는 학과를 선택하지 않습니다.")
+		}
+	default:
+		return httpx.BadRequest("소속을 다시 선택하세요.")
+	}
+	if req.VoterType == voterIndustry {
+		if req.Organization == "" || req.Name == "" || req.StudentNo != "" {
+			return httpx.BadRequest("업체명과 성명을 입력하세요.")
+		}
+		return nil
+	}
+	if req.StudentNo == "" || req.Name == "" || req.Organization != "" {
+		return httpx.BadRequest("학번 / 사번과 이름을 입력하세요.")
+	}
+	return nil
+}
+
+// insertVoter는 투표자를 저장한다. 학생은 고른 학과로 학부를 정하고, 교직원·산업체는 학부·학과 없이 저장한다.
 func insertVoter(ctx context.Context, tx pgx.Tx, req voteRequest) (int64, error) {
 	var id int64
-	if req.VoterType == voterStaff {
-		err := tx.QueryRow(ctx, `
+	var err error
+	switch req.VoterType {
+	case voterStudent:
+		err = tx.QueryRow(ctx, `
+			INSERT INTO votes (voter_type, voter_student_no, voter_name, voter_field_id, department_id)
+			SELECT 'student', $1, $2, field_id, id FROM departments WHERE id = $3
+			RETURNING id`, req.StudentNo, req.Name, req.DepartmentID).Scan(&id)
+	case voterStaff:
+		err = tx.QueryRow(ctx, `
 			INSERT INTO votes (voter_type, voter_student_no, voter_name) VALUES ('staff', $1, $2) RETURNING id`,
 			req.StudentNo, req.Name).Scan(&id)
-		return id, err
+	case voterIndustry:
+		err = tx.QueryRow(ctx, `
+			INSERT INTO votes (voter_type, voter_org, voter_name) VALUES ('industry', $1, $2) RETURNING id`,
+			req.Organization, req.Name).Scan(&id)
 	}
-	err := tx.QueryRow(ctx, `
-		INSERT INTO votes (voter_type, voter_student_no, voter_name, voter_field_id, department_id)
-		SELECT 'student', $1, $2, field_id, id FROM departments WHERE id = $3
-		RETURNING id`, req.StudentNo, req.Name, req.DepartmentID).Scan(&id)
 	return id, err
 }
 
@@ -198,6 +225,8 @@ func (h *Handler) vote(w http.ResponseWriter, r *http.Request) {
 			return httpx.BadRequest("학과를 다시 선택하세요.")
 		case ops.IsUniqueViolation(err, "votes_voter_student_no_key"):
 			return httpx.Conflict("이미 투표한 학번 / 사번입니다.")
+		case ops.IsUniqueViolation(err, "votes_industry_key"):
+			return httpx.Conflict("이미 투표한 업체명·성명입니다.")
 		case err != nil:
 			return err
 		}
@@ -337,7 +366,9 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 // addVoters는 투표한 사람 명단(투표 순서대로)을 시트로 넣는다.
 func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	rows, err := h.db.Query(ctx, `
-		SELECT v.voter_student_no, v.voter_name, COALESCE(f.name, '교직원'), COALESCE(d.name, '-'),
+		SELECT COALESCE(v.voter_student_no, v.voter_org), v.voter_name,
+		       CASE v.voter_type WHEN 'staff' THEN '교직원' WHEN 'industry' THEN '산업체' ELSE f.name END,
+		       COALESCE(d.name, '-'),
 		       to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
 		FROM votes v
 		LEFT JOIN departments d ON d.id = v.department_id
@@ -346,7 +377,7 @@ func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	if err != nil {
 		return err
 	}
-	voters := b.Sheet("투표자 명단", "학번 / 사번", "이름", "소속", "학과", "투표 시각")
+	voters := b.Sheet("투표자 명단", "학번 / 사번 / 업체명", "이름", "소속", "학과", "투표 시각")
 	var no, name, field, dept, at string
 	_, err = pgx.ForEachRow(rows, []any{&no, &name, &field, &dept, &at}, func() error {
 		voters.Add(no, name, field, dept, at)

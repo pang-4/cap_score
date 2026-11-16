@@ -7,7 +7,11 @@ import { useAction, useLoad } from '../lib/hooks'
 import type { Options } from '../lib/types'
 
 const ranks = ['1위', '2위', '3위']
-const STAFF = 'staff' // 소속 목록의 "교직원" (학과 없음)
+// 학부 목록 끝에 붙는 교직원·산업체 (학과 없음)
+const extraAffiliations = [
+  { value: 'staff', label: '교직원' },
+  { value: 'industry', label: '산업체' },
+]
 const emptyPicks = () => ['', '', '']
 
 export function Vote() {
@@ -15,7 +19,7 @@ export function Vote() {
   const [done, setDone] = useState(false)
 
   return (
-    <Page title="온라인 투표" subtitle="학부마다 마음에 드는 작품 1·2·3위를 골라 주세요." back="/">
+    <Page title="온라인 투표" back="/">
       {done ? <Done /> : options.data ? <VoteForm options={options.data} onDone={() => setDone(true)} /> : <Loading error={options.error} />}
     </Page>
   )
@@ -35,7 +39,7 @@ function Done() {
 function VoteForm({ options, onDone }: { options: Options; onDone: () => void }) {
   const [fieldId, setFieldId] = useState('')
   const [departmentId, setDepartmentId] = useState('')
-  const [studentNo, setStudentNo] = useState('')
+  const [idValue, setIdValue] = useState('') // 학번·사번, 산업체는 업체명
   const [name, setName] = useState('')
   const [picks, setPicks] = useState<Record<number, string[]>>({})
   const action = useAction()
@@ -44,12 +48,22 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
     return <Alert tone="info">{options.voting === 'ready' ? '투표가 아직 시작되지 않았습니다.' : '투표가 종료되었습니다.'}</Alert>
   }
 
-  const staff = fieldId === STAFF
+  const voterType = extraAffiliations.some((a) => a.value === fieldId) ? fieldId : 'student'
+  const industry = voterType === 'industry'
+  const noDepartment = voterType !== 'student'
   const departments = options.fields.find((f) => String(f.id) === fieldId)?.departments ?? []
   const picksOf = (id: number) => picks[id] ?? emptyPicks()
   const allPicked = options.fields.every((f) => picksOf(f.id).every(Boolean))
-  const ready = (staff || departmentId) && studentNo.trim() && name.trim() && allPicked
-  const departmentHint = staff ? '교직원은 학과를 선택하지 않습니다' : fieldId ? '학과 선택' : '학부를 먼저 선택하세요'
+  const ready = (noDepartment || departmentId) && idValue.trim() && name.trim() && allPicked
+  const departmentHint = noDepartment ? '-' : fieldId ? '학과 선택' : '학부를 먼저 선택하세요'
+
+  // 소속 종류(학생/교직원/산업체)가 바뀌면 학과와 번호·업체명 칸을 비운다
+  const chooseAffiliation = (value: string) => {
+    const kind = (v: string) => (extraAffiliations.some((a) => a.value === v) ? v : 'student')
+    if (kind(value) !== kind(fieldId)) setIdValue('')
+    setFieldId(value)
+    setDepartmentId('')
+  }
 
 
   const pick = (field: number, rank: number, team: string) => {
@@ -61,10 +75,11 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const body = {
-      voterType: staff ? 'staff' : 'student',
-      studentNo: studentNo.trim(),
+      voterType,
+      studentNo: industry ? '' : idValue.trim(),
+      organization: industry ? idValue.trim() : '',
       name: name.trim(),
-      departmentId: staff ? 0 : Number(departmentId),
+      departmentId: noDepartment ? 0 : Number(departmentId),
       choices: options.fields.map((f) => ({ fieldId: f.id, teamIds: picksOf(f.id).map(Number) })),
     }
     action.run(() => api.send('POST', '/vote', body).then(onDone))
@@ -72,16 +87,22 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
 
   return (
     <form className="stack" onSubmit={submit}>
+      <Alert tone="info">
+        <strong>{options.fields.map((f) => f.name).join(' · ')}</strong> {options.fields.length}개 분야마다
+        마음에 드는 작품을 <strong>1위 2위 3위</strong>로 하나씩 골라 투표해 주세요.
+        투표는 한 사람당 한 번만 할 수 있습니다.
+      </Alert>
       <Card title="내 정보">
         <div className="stack">
           <SelectField label="학부" placeholder="학부 선택" value={fieldId}
-            options={[...options.fields.map((f) => ({ value: f.id, label: f.name })), { value: STAFF, label: '교직원' }]}
-            onChange={(e) => { setFieldId(e.target.value); setDepartmentId('') }} />
+            options={[...options.fields.map((f) => ({ value: f.id, label: f.name })), ...extraAffiliations]}
+            onChange={(e) => chooseAffiliation(e.target.value)} />
           <SelectField label="학과" placeholder={departmentHint} value={departmentId}
-            disabled={!fieldId || staff} options={departments.map((d) => ({ value: d.id, label: d.name }))}
+            disabled={!fieldId || noDepartment} options={departments.map((d) => ({ value: d.id, label: d.name }))}
             onChange={(e) => setDepartmentId(e.target.value)} />
-          <TextField label="학번 / 사번" value={studentNo} onChange={(e) => setStudentNo(e.target.value)} autoComplete="off" />
-          <TextField label="이름" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+          <TextField label={industry ? '업체명' : '학번 / 사번'} value={idValue} onChange={(e) => setIdValue(e.target.value)}
+            autoComplete={industry ? 'organization' : 'off'} />
+          <TextField label={industry ? '성명' : '이름'} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
         </div>
       </Card>
 
@@ -106,7 +127,6 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
 
       <div className="sticky-actions">
         <Alert>{action.error}</Alert>
-        {!ready && <p className="muted small center">내 정보와 모든 학부의 1·2·3위를 골라야 제출할 수 있습니다.</p>}
         <Button type="submit" disabled={!ready} busy={action.busy}>투표 제출</Button>
       </div>
     </form>
