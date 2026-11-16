@@ -23,13 +23,11 @@ export function Results() {
   return (
     <div className="stack">
       <Card title={<>학생 심사 결과 {finalized ? <Badge tone="good">확정됨</Badge> : <Badge>확정 전</Badge>}</>}
-        actions={<>
-          <Button variant="secondary" onClick={() => api.download('/admin/results/export/xlsx', '학생심사결과.xlsx')}>엑셀</Button>
-          <Button variant="secondary" onClick={() => api.download('/admin/results/export/pdf', '학생심사결과.pdf')}>PDF</Button>
+        actions={
           <Button variant={finalized ? 'ghost' : 'primary'} busy={action.busy} onClick={toggleFinal}>
             {finalized ? '확정 해제' : '결과 확정'}
           </Button>
-        </>}>
+        }>
         <Alert>{action.error}</Alert>
         <div className="summary">
           {r.submissions.map((f) => (
@@ -40,6 +38,13 @@ export function Results() {
           ))}
         </div>
         <p className="muted small">제출 건수 = 최종 제출한 심사단 / 심사단 자리(팀당 최대 2명). 평균은 제출된 평가 중 세 항목을 모두 입력한 것만 계산합니다. 순위: 평균 → 누적 총점, 둘 다 같으면 공동 순위.</p>
+        <div className="export-box">
+          <span className="export-box__label">결과 내려받기 (제출 건수 요약 + 학부별 순위)</span>
+          <div className="export-box__buttons">
+            <Button busy={action.busy} onClick={() => action.run(() => api.download('/admin/results/export/xlsx', '학생심사결과.xlsx'))}>엑셀로 받기</Button>
+            <Button busy={action.busy} onClick={() => action.run(() => api.download('/admin/results/export/pdf', '학생심사결과.pdf'))}>PDF로 받기</Button>
+          </div>
+        </div>
       </Card>
 
       {groupByField(r.teams).map((field) => (

@@ -31,3 +31,7 @@ backups/
 
 # Go 빌드 결과물
 /backend/server
+
+# 미리보기 서버 실행 파일·로그
+/.preview-server
+/.preview.log

@@ -13,7 +13,7 @@ export function Login() {
   const expired = (useLocation().state as { expired?: boolean } | null)?.expired
 
   return (
-    <Page title="학생 심사단 로그인" subtitle="내 학부와 팀을 고르고 이름·학번을 입력하세요." back="/">
+    <Page title="학생 심사단 로그인" back="/">
       {expired && <Alert tone="info">로그인이 만료되었습니다. 다시 로그인하세요.</Alert>}
       {options.data ? <JudgeForm options={options.data} /> : <Loading error={options.error} />}
       <p className="center small admin-link">

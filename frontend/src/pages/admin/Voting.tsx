@@ -6,8 +6,6 @@ import { groupByField, rankLabel } from '../../lib/format'
 import { useAction, useLoad } from '../../lib/hooks'
 import type { TeamVotes, VoteResults } from '../../lib/types'
 
-const medals = ['🥇', '🥈', '🥉']
-
 export function Voting() {
   const votes = useLoad(() => api.get<VoteResults>('/admin/voting/results'))
   const v = votes.data
@@ -46,7 +44,7 @@ function Podium({ teams }: { teams: TeamVotes[] }) {
     <ol className="podium">
       {teams.map((t) => (
         <li key={t.teamId}>
-          <span aria-hidden>{medals[t.rank - 1]}</span>
+          <span className="podium__rank">{t.rank}위</span>
           <strong>{t.teamName}</strong>
           <span className="muted small">{rankLabel(t.rank, t.tied)} · 1위 {t.first}표 · 2위 {t.second}표 · 3위 {t.third}표</span>
         </li>
@@ -103,11 +101,11 @@ function ExportBox({ fields }: { fields: { id: number; name: string }[] }) {
         </>
       )}
       <Alert>{action.error}</Alert>
-      <div className="row">
-        <Button variant="secondary" disabled={!ready} busy={action.busy} onClick={() => download('xlsx')}>엑셀로 받기</Button>
-        <Button variant="secondary" disabled={!ready} busy={action.busy} onClick={() => download('pdf')}>PDF로 받기</Button>
-        {!ready && <span className="muted small">내용을 하나 이상 고르세요.</span>}
+      <div className="export-box__buttons">
+        <Button disabled={!ready} busy={action.busy} onClick={() => download('xlsx')}>엑셀로 받기</Button>
+        <Button disabled={!ready} busy={action.busy} onClick={() => download('pdf')}>PDF로 받기</Button>
       </div>
+      {!ready && <span className="muted small">내려받을 내용을 하나 이상 고르세요.</span>}
     </div>
   )
 }

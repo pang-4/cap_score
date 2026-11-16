@@ -91,30 +91,41 @@ ul, ol { margin: 0; padding-left: 1.2rem; }
 }
 .page__actions { display: flex; gap: 6px; }
 
-/* 첫 화면 */
-.home { display: flex; flex-direction: column; justify-content: center; min-height: 100svh; }
-.home__hero { text-align: center; margin-bottom: 28px; }
-.home__hero h1 { font-size: 2rem; }
-.home__eyebrow { margin: 0 0 4px; color: var(--primary); font-weight: 700; letter-spacing: 0.05em; }
-.home__choices { display: flex; flex-direction: column; gap: 14px; }
-.choice {
-  display: flex; align-items: center; gap: 14px;
-  padding: 20px 18px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  color: var(--text);
-  text-decoration: none;
-  transition: border-color 0.15s, transform 0.15s;
+/* 첫 화면: 행사 그림(남색 + 아래쪽 물결)을 화면 전체 배경으로. 그림 위쪽은 단색이라 남는 부분은 같은 색으로 채운다 */
+.home {
+  position: relative;
+  min-height: 100svh;
+  background: #162249 url('./assets/home-bg.webp') right bottom / max(100%, 110svh) auto no-repeat;
+  color: #fff;
 }
-.choice:hover, .choice:focus-visible { border-color: var(--primary); }
-.choice:active { transform: scale(0.99); }
-.choice__icon { font-size: 1.8rem; }
-.choice__text { display: flex; flex-direction: column; flex: 1; gap: 2px; }
-.choice__text strong { font-size: 1.15rem; }
-.choice__text span { color: var(--muted); font-size: 0.9rem; }
-.choice__arrow { color: var(--muted); font-size: 1.6rem; }
+.home__inner { display: flex; flex-direction: column; justify-content: center; min-height: 100svh; padding-bottom: 30svh; }
+.home__emblem {
+  position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+  width: clamp(76px, 22vw, 110px); height: auto;
+}
+.home__hero { margin-bottom: 32px; }
+.home__hero p { margin: 0; }
+.home__eyebrow { color: #11bbf6; font-size: 1.35rem; font-weight: 800; }
+.home__year { font-size: 1.5rem; font-weight: 400; }
+.home__hero h1 { margin: 0; font-size: clamp(1.9rem, 8.6vw, 2.6rem); font-weight: 900; line-height: 1.25; letter-spacing: -0.02em; }
+.home__choices { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.choice {
+  display: flex; flex-direction: column; gap: 8px;
+  min-height: 150px;
+  padding: 24px 18px;
+  border-radius: var(--radius);
+  background: rgb(255 255 255 / 10%);
+  border: 1px solid rgb(255 255 255 / 22%);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  color: #fff;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+.choice:hover, .choice:focus-visible { background: rgb(255 255 255 / 18%); border-color: #11bbf6; }
+.choice:active { transform: scale(0.98); }
+.choice strong { font-size: 1.35rem; }
+.choice strong::after { content: ' ›'; color: #11bbf6; }
+.choice span { color: rgb(255 255 255 / 75%); font-size: 0.95rem; line-height: 1.4; }
 
 /* 카드 */
 .card {
@@ -297,7 +308,7 @@ details summary { cursor: pointer; color: var(--primary); font-weight: 600; marg
 
 .podium { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .podium li { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
-.podium li > span:first-child { grid-row: span 2; font-size: 1.5rem; align-self: center; }
+.podium__rank { grid-row: span 2; align-self: center; min-width: 44px; padding: 4px 0; border-radius: 8px; background: var(--primary-soft); color: var(--primary); font-weight: 800; text-align: center; }
 
 .vote-bar { position: relative; display: inline-flex; justify-content: flex-end; min-width: 64px; }
 .vote-bar__fill { position: absolute; left: 0; top: 50%; height: 6px; transform: translateY(-50%); border-radius: 999px; background: var(--primary-soft); }
@@ -309,3 +320,6 @@ details summary { cursor: pointer; color: var(--primary); font-weight: 600; marg
 .checkbox:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .export-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--surface-2); }
 .export-box__label { font-size: 0.85rem; color: var(--muted); font-weight: 700; }
+/* 내려받기 버튼: 눈에 잘 띄게 꽉 찬 색, 넓게 두 칸 */
+.export-box__buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
+.export-box__buttons .btn { width: 100%; min-height: 52px; font-size: 1.05rem; }
