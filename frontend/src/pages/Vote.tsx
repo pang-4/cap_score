@@ -39,6 +39,7 @@ function Done() {
 function VoteForm({ options, onDone }: { options: Options; onDone: () => void }) {
   const [fieldId, setFieldId] = useState('')
   const [departmentId, setDepartmentId] = useState('')
+  const [staffDept, setStaffDept] = useState('') // 교직원 부서
   const [idValue, setIdValue] = useState('') // 학번·사번, 산업체는 업체명
   const [name, setName] = useState('')
   const [picks, setPicks] = useState<Record<number, string[]>>({})
@@ -50,11 +51,12 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
 
   const voterType = extraAffiliations.some((a) => a.value === fieldId) ? fieldId : 'student'
   const industry = voterType === 'industry'
+  const staff = voterType === 'staff'
   const noDepartment = voterType !== 'student'
   const departments = options.fields.find((f) => String(f.id) === fieldId)?.departments ?? []
   const picksOf = (id: number) => picks[id] ?? emptyPicks()
   const allPicked = options.fields.every((f) => picksOf(f.id).every(Boolean))
-  const ready = (noDepartment || departmentId) && idValue.trim() && name.trim() && allPicked
+  const ready = (staff ? staffDept.trim() : noDepartment || departmentId) && idValue.trim() && name.trim() && allPicked
   const departmentHint = noDepartment ? '-' : fieldId ? '학과 선택' : '학부를 먼저 선택하세요'
 
   // 소속 종류(학생/교직원/산업체)가 바뀌면 학과와 번호·업체명 칸을 비운다
@@ -63,6 +65,7 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
     if (kind(value) !== kind(fieldId)) setIdValue('')
     setFieldId(value)
     setDepartmentId('')
+    setStaffDept('')
   }
 
 
@@ -77,7 +80,7 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
     const body = {
       voterType,
       studentNo: industry ? '' : idValue.trim(),
-      organization: industry ? idValue.trim() : '',
+      organization: industry ? idValue.trim() : staff ? staffDept.trim() : '',
       name: name.trim(),
       departmentId: noDepartment ? 0 : Number(departmentId),
       choices: options.fields.map((f) => ({ fieldId: f.id, teamIds: picksOf(f.id).map(Number) })),
@@ -97,12 +100,16 @@ function VoteForm({ options, onDone }: { options: Options; onDone: () => void })
           <SelectField label="학부" placeholder="학부 선택" value={fieldId}
             options={[...options.fields.map((f) => ({ value: f.id, label: f.name })), ...extraAffiliations]}
             onChange={(e) => chooseAffiliation(e.target.value)} />
-          <SelectField label="학과" placeholder={departmentHint} value={departmentId}
-            disabled={!fieldId || noDepartment} options={departments.map((d) => ({ value: d.id, label: d.name }))}
-            onChange={(e) => setDepartmentId(e.target.value)} />
-          <TextField label={industry ? '업체명' : '학번 / 사번'} value={idValue} onChange={(e) => setIdValue(e.target.value)}
+          {staff ? (
+            <TextField label="부서" value={staffDept} onChange={(e) => setStaffDept(e.target.value)} autoComplete="organization-title" />
+          ) : (
+            <SelectField label="학과" placeholder={departmentHint} value={departmentId}
+              disabled={!fieldId || noDepartment} options={departments.map((d) => ({ value: d.id, label: d.name }))}
+              onChange={(e) => setDepartmentId(e.target.value)} />
+          )}
+          <TextField label={industry ? '업체명' : staff ? '사번' : '학번'} value={idValue} onChange={(e) => setIdValue(e.target.value)}
             autoComplete={industry ? 'organization' : 'off'} />
-          <TextField label={industry ? '성명' : '이름'} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+          <TextField label="성명" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
         </div>
       </Card>
 

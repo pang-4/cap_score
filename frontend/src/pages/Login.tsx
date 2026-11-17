@@ -7,7 +7,9 @@ import { useAction, useLoad } from '../lib/hooks'
 import { useAuth } from '../lib/session'
 import type { Options } from '../lib/types'
 
-// 학생 심사단 로그인: 학부 → 팀 선택, 이름·학번 입력. 로그인하는 순간 그 팀의 심사단이 된다.
+const NO_DEPT = 'none'
+
+// 학생 심사단 로그인: 학부 → 학과 → 팀 선택, 이름·학번 입력. 로그인하는 순간 그 팀의 심사단이 된다.
 export function Login() {
   const options = useLoad(() => api.get<Options>('/options'))
   const expired = (useLocation().state as { expired?: boolean } | null)?.expired
@@ -27,11 +29,20 @@ function JudgeForm({ options }: { options: Options }) {
   const { judgeLogin } = useAuth()
   const navigate = useNavigate()
   const [fieldId, setFieldId] = useState('')
+  const [deptId, setDeptId] = useState('')
   const [teamId, setTeamId] = useState('')
   const [name, setName] = useState('')
   const [studentNo, setStudentNo] = useState('')
   const action = useAction()
-  const teams = options.fields.find((f) => String(f.id) === fieldId)?.teams ?? []
+  const field = options.fields.find((f) => String(f.id) === fieldId)
+  // 학과는 팀이 있는 곳만 보여준다. 학과 없이 올린 예전 명단의 팀은 '학과 미지정'으로 묶는다.
+  const deptOf = (t: { departmentId: number | null }) => (t.departmentId === null ? NO_DEPT : String(t.departmentId))
+  const used = new Set(field?.teams.map(deptOf))
+  const depts = [
+    ...(field?.departments ?? []).filter((d) => used.has(String(d.id))).map((d) => ({ value: d.id, label: d.name })),
+    ...(used.has(NO_DEPT) ? [{ value: NO_DEPT, label: '학과 미지정' }] : []),
+  ]
+  const teams = field?.teams.filter((t) => deptOf(t) === deptId) ?? []
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -51,9 +62,12 @@ function JudgeForm({ options }: { options: Options }) {
     <form className="stack" onSubmit={submit}>
       <SelectField label="학부" placeholder="학부 선택" value={fieldId} required
         options={options.fields.map((f) => ({ value: f.id, label: f.name }))}
-        onChange={(e) => { setFieldId(e.target.value); setTeamId('') }} />
-      <SelectField label="팀" placeholder={fieldId ? '팀 선택' : '학부를 먼저 선택하세요'} value={teamId} required
-        disabled={!fieldId} options={teams.map((t) => ({ value: t.id, label: t.name }))}
+        onChange={(e) => { setFieldId(e.target.value); setDeptId(''); setTeamId('') }} />
+      <SelectField label="학과" placeholder={fieldId ? '학과 선택' : '학부를 먼저 선택하세요'} value={deptId} required
+        disabled={!fieldId} options={depts}
+        onChange={(e) => { setDeptId(e.target.value); setTeamId('') }} />
+      <SelectField label="팀" placeholder={deptId ? '팀 선택' : '학과를 먼저 선택하세요'} value={teamId} required
+        disabled={!deptId} options={teams.map((t) => ({ value: t.id, label: t.name }))}
         onChange={(e) => setTeamId(e.target.value)} />
       <TextField label="이름" autoComplete="name" required value={name} onChange={(e) => setName(e.target.value)} />
       <TextField label="학번" inputMode="numeric" autoComplete="off" required value={studentNo}

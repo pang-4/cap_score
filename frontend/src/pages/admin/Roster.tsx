@@ -125,7 +125,7 @@ function Upload({ onApplied }: { onApplied: () => void }) {
             {problems.length === 0 && teams.length + members.length > 0 && (
               <>
                 <p>
-                  팀 추가 {count(teams, 'add')} · 순서 변경 {count(teams, 'update')} · 삭제 {count(teams, 'remove')} /
+                  팀 추가 {count(teams, 'add')} · 순서·학과 변경 {count(teams, 'update')} · 삭제 {count(teams, 'remove')} /
                   팀원 추가 {count(members, 'add')} · 이름 변경 {count(members, 'update')} · 삭제 {count(members, 'remove')}
                 </p>
                 <details>
@@ -135,6 +135,7 @@ function Upload({ onApplied }: { onApplied: () => void }) {
                       { header: '구분', cell: (t) => actionBadge[t.action] },
                       { header: '학부', cell: (t) => t.field },
                       { header: '팀', cell: (t) => t.name },
+                      { header: '학과', cell: (t) => arrow(t.departmentBefore, t.departmentAfter) },
                       { header: '팀순서', cell: (t) => arrow(t.orderBefore, t.orderAfter) },
                     ]} />
                   )}
@@ -203,6 +204,7 @@ function FieldRoster({ fieldId, onChanged }: { fieldId: number; onChanged: () =>
             <div className="roster__head">
               <span className="muted small">{team.order}</span>
               <strong>{team.name}</strong>
+              <span className="muted small">{team.department || '학과 없음'}</span>
               <span className="muted small">팀원 {team.members.length}명 · 심사단 {team.members.filter((m) => m.judge).length}/2</span>
             </div>
             {team.members.map((m) => (

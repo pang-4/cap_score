@@ -4,6 +4,7 @@ import type { Session } from './types'
 
 export type AuthValue = {
   session: Session | null
+  leaving: boolean
   adminLogin: (username: string, password: string) => Promise<Session>
   judgeLogin: (teamId: number, studentNo: string, name: string) => Promise<Session>
   logout: () => void

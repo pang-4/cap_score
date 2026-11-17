@@ -27,6 +27,7 @@ audit_logs (이력)          backups (백업 기록)
 | 열 | 설명 |
 |---|---|
 | field_id | 소속 학부 |
+| department_id | 학과 (엑셀 학과 열 → departments, 같은 학부의 학과만 FK로 허용). 학과 저장 전에 올린 명단은 비어 있음 |
 | name | 팀명 (같은 학부 안에서 중복 불가) |
 | sort_order | 엑셀의 팀순서 (화면·결과 모두 이 순서) |
 
@@ -78,7 +79,7 @@ audit_logs (이력)          backups (백업 기록)
 ### votes / vote_choices — 온라인 투표
 | 열 | 설명 |
 |---|---|
-| votes.voter_type | `student`(학생) / `staff`(교직원) / `industry`(산업체). 교직원·산업체는 학부·학과 없음 (CHECK 제약) |
+| votes.voter_type | `student`(학생) / `staff`(교직원) / `industry`(산업체). 교직원·산업체는 학부·학과 없음 (CHECK 제약). voter_org = 산업체 업체명 / 교직원 부서 (학생은 비움) |
 | votes.voter_student_no | 학번·사번 (산업체는 없음). **같은 번호는 한 번만** (부분 UNIQUE 인덱스) |
 | votes.voter_org | 업체명 (산업체만). **업체명+성명은 한 번만** (부분 UNIQUE 인덱스) |
 | votes.voter_name | 투표자 이름 |

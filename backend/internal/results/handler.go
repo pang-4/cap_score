@@ -2,6 +2,7 @@
 package results
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -30,7 +31,8 @@ type TeamResult struct {
 	FieldName string   `json:"fieldName"`
 	TeamID    int64    `json:"teamId"`
 	TeamName  string   `json:"teamName"`
-	Average   *float64 `json:"average"` // 유효 평가가 없으면 null
+	Dept      string   `json:"department"` // 학과 (학과 없이 올린 명단이면 빈 문자열)
+	Average   *float64 `json:"average"`    // 유효 평가가 없으면 null
 	Total     int64    `json:"total"`
 	Count     int64    `json:"count"`
 	MaxCount  int64    `json:"maxCount"` // 같은 분야 다른 팀의 심사단 자리 수
@@ -55,15 +57,16 @@ WITH valid AS (
 ), seats AS (` + seatsSQL + `
 ), ranked AS (
 	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.sort_order AS team_order,
-	       sc.average, COALESCE(sc.total, 0) AS total, COALESCE(sc.cnt, 0) AS cnt,
+	       COALESCE(d.name, '') AS dept, sc.average, COALESCE(sc.total, 0) AS total, COALESCE(sc.cnt, 0) AS cnt,
 	       sum(se.n) OVER (PARTITION BY f.id) - se.n AS max_cnt,
 	       rank() OVER (PARTITION BY f.id ORDER BY sc.average DESC NULLS LAST, COALESCE(sc.total, 0) DESC) AS rnk
 	FROM teams t
 	JOIN fields f ON f.id = t.field_id
 	JOIN seats se ON se.team_id = t.id
+	LEFT JOIN departments d ON d.id = t.department_id
 	LEFT JOIN scored sc ON sc.team_id = t.id
 )
-SELECT field_id, field_name, team_id, team_name, average, total, cnt, max_cnt::bigint, rnk,
+SELECT field_id, field_name, team_id, team_name, dept, average, total, cnt, max_cnt::bigint, rnk,
        count(*) OVER (PARTITION BY field_id, rnk) > 1
 FROM ranked
 ORDER BY sort_order, rnk, team_order`
@@ -137,8 +140,8 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 		if t.Average != nil {
 			avg = fmt.Sprintf("%.2f", *t.Average)
 		}
-		b.Sheet(t.FieldName, "순위", "팀", "평균", "누적 총점", "평가 인원").
-			Add(rank, t.TeamName, avg, t.Total, fmt.Sprintf("%d / %d", t.Count, t.MaxCount))
+		b.Sheet(t.FieldName, "학부", "학과", "팀", "평균", "순위", "누적 총점", "평가 인원").
+			Add(t.FieldName, cmp.Or(t.Dept, "-"), t.TeamName, avg, rank, t.Total, fmt.Sprintf("%d / %d", t.Count, t.MaxCount))
 	}
 	return b, nil
 }

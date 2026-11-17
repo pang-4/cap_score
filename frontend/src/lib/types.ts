@@ -38,11 +38,19 @@ export type RosterMember = {
   judge: { id: number; slot: number; submitted: boolean } | null
 }
 
-export type RosterTeam = { id: number; name: string; order: number; members: RosterMember[] }
+export type RosterTeam = { id: number; name: string; order: number; department: string; members: RosterMember[] }
 
 export type ChangeAction = 'add' | 'update' | 'remove'
 
-export type TeamChange = { action: ChangeAction; field: string; name: string; orderBefore?: number; orderAfter?: number }
+export type TeamChange = {
+  action: ChangeAction
+  field: string
+  name: string
+  orderBefore?: number
+  orderAfter?: number
+  departmentBefore?: string
+  departmentAfter?: string
+}
 
 export type MemberChange = {
   action: ChangeAction
@@ -72,7 +80,7 @@ export type TeamProgress = {
   submitted: number
 }
 
-type FieldTeam = { fieldId: number; fieldName: string; teamId: number; teamName: string }
+type FieldTeam = { fieldId: number; fieldName: string; teamId: number; teamName: string; department: string }
 
 export type TeamResult = FieldTeam & {
   average: number | null
@@ -106,6 +114,6 @@ export type Options = {
     id: number
     name: string
     departments: { id: number; name: string }[]
-    teams: { id: number; name: string }[]
+    teams: { id: number; name: string; departmentId: number | null }[]
   }[]
 }

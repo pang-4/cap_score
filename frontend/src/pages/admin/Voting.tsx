@@ -25,6 +25,7 @@ export function Voting() {
             <Podium teams={field.rows.filter((t) => t.rank <= 3 && t.total > 0)} />
             <Table rows={field.rows} rowKey={(t) => t.teamId} columns={[
               { header: '순위', cell: (t) => rankLabel(t.rank, t.tied) },
+              { header: '학과', cell: (t) => t.department || '-' },
               { header: '팀', cell: (t) => t.teamName },
               { header: '1위', align: 'right', cell: (t) => <VoteBar value={t.first} max={field.rows[0]?.first || 1} /> },
               { header: '2위', align: 'right', cell: (t) => t.second },

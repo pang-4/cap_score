@@ -51,6 +51,7 @@ export function Results() {
         <Card key={field.id} title={field.name}>
           <Table rows={field.rows} rowKey={(t) => t.teamId} rowClass={(t) => (t.tied ? 'row--tied' : '')} columns={[
             { header: '순위', cell: (t) => rankLabel(t.rank, t.tied) },
+            { header: '학과', cell: (t) => t.department || '-' },
             { header: '팀', cell: (t) => <strong>{t.teamName}</strong> },
             { header: '평균', align: 'right', cell: (t) => (t.average === null ? '-' : t.average.toFixed(2)) },
             { header: '누적 총점', align: 'right', cell: (t) => t.total },

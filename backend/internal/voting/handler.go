@@ -2,6 +2,7 @@
 package voting
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,11 +48,17 @@ type option struct {
 	Name string `json:"name"`
 }
 
+type teamOption struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	DepartmentID *int64 `json:"departmentId"` // 학과 저장 전에 올린 명단이면 null
+}
+
 type fieldOption struct {
-	ID          int64    `json:"id"`
-	Name        string   `json:"name"`
-	Departments []option `json:"departments"`
-	Teams       []option `json:"teams"` // 팀순서대로
+	ID          int64        `json:"id"`
+	Name        string       `json:"name"`
+	Departments []option     `json:"departments"`
+	Teams       []teamOption `json:"teams"` // 팀순서대로
 }
 
 // options는 로그인·투표 화면에 필요한 공개 목록(학부 → 학과, 학부별 팀)과 진행 상태를 한 번에 준다.
@@ -67,7 +74,7 @@ func (h *Handler) options(w http.ResponseWriter, r *http.Request) {
 		SELECT f.id, f.name,
 		       COALESCE((SELECT json_agg(json_build_object('id', d.id, 'name', d.name) ORDER BY d.sort_order)
 		                 FROM departments d WHERE d.field_id = f.id), '[]'),
-		       COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.sort_order)
+		       COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'departmentId', t.department_id) ORDER BY t.sort_order)
 		                 FROM teams t WHERE t.field_id = f.id), '[]')
 		FROM fields f ORDER BY f.sort_order`)
 	if err != nil {
@@ -85,14 +92,14 @@ type fieldChoice struct {
 
 const (
 	voterStudent  = "student"
-	voterStaff    = "staff"    // 교직원: 학부·학과 없이 사번·이름
+	voterStaff    = "staff"    // 교직원: 학부·학과 없이 부서·사번·이름
 	voterIndustry = "industry" // 산업체: 학부·학과·학번 없이 업체명·성명
 )
 
 type voteRequest struct {
-	VoterType    string        `json:"voterType"` // 비우면 학생
-	StudentNo    string        `json:"studentNo"` // 학번·사번 (산업체는 비움)
-	Organization string        `json:"organization"`
+	VoterType    string        `json:"voterType"`    // 비우면 학생
+	StudentNo    string        `json:"studentNo"`    // 학번·사번 (산업체는 비움)
+	Organization string        `json:"organization"` // 산업체는 업체명, 교직원은 부서
 	Name         string        `json:"name"`
 	DepartmentID int64         `json:"departmentId"` // 학생만 (교직원·산업체는 0)
 	Choices      []fieldChoice `json:"choices"`
@@ -139,14 +146,19 @@ func (req *voteRequest) checkIdentity() error {
 	default:
 		return httpx.BadRequest("소속을 다시 선택하세요.")
 	}
-	if req.VoterType == voterIndustry {
+	switch req.VoterType {
+	case voterIndustry:
 		if req.Organization == "" || req.Name == "" || req.StudentNo != "" {
 			return httpx.BadRequest("업체명과 성명을 입력하세요.")
 		}
-		return nil
-	}
-	if req.StudentNo == "" || req.Name == "" || req.Organization != "" {
-		return httpx.BadRequest("학번 / 사번과 이름을 입력하세요.")
+	case voterStaff:
+		if req.Organization == "" || req.StudentNo == "" || req.Name == "" {
+			return httpx.BadRequest("부서, 사번, 이름을 입력하세요.")
+		}
+	default:
+		if req.StudentNo == "" || req.Name == "" || req.Organization != "" {
+			return httpx.BadRequest("학번과 이름을 입력하세요.")
+		}
 	}
 	return nil
 }
@@ -163,8 +175,8 @@ func insertVoter(ctx context.Context, tx pgx.Tx, req voteRequest) (int64, error)
 			RETURNING id`, req.StudentNo, req.Name, req.DepartmentID).Scan(&id)
 	case voterStaff:
 		err = tx.QueryRow(ctx, `
-			INSERT INTO votes (voter_type, voter_student_no, voter_name) VALUES ('staff', $1, $2) RETURNING id`,
-			req.StudentNo, req.Name).Scan(&id)
+			INSERT INTO votes (voter_type, voter_student_no, voter_name, voter_org) VALUES ('staff', $1, $2, $3) RETURNING id`,
+			req.StudentNo, req.Name, req.Organization).Scan(&id)
 	case voterIndustry:
 		err = tx.QueryRow(ctx, `
 			INSERT INTO votes (voter_type, voter_org, voter_name) VALUES ('industry', $1, $2) RETURNING id`,
@@ -249,6 +261,7 @@ type TeamVotes struct {
 	FieldName string `json:"fieldName"`
 	TeamID    int64  `json:"teamId"`
 	TeamName  string `json:"teamName"`
+	Dept      string `json:"department"` // 학과 (학과 없이 올린 명단이면 빈 문자열)
 	First     int64  `json:"first"`
 	Second    int64  `json:"second"`
 	Third     int64  `json:"third"`
@@ -261,17 +274,19 @@ type TeamVotes struct {
 const resultsSQL = `
 WITH counted AS (
 	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.sort_order AS team_order,
+	       COALESCE(d.name, '') AS dept,
 	       count(*) FILTER (WHERE vc.rank = 1) AS r1,
 	       count(*) FILTER (WHERE vc.rank = 2) AS r2,
 	       count(*) FILTER (WHERE vc.rank = 3) AS r3
 	FROM teams t
 	JOIN fields f ON f.id = t.field_id
+	LEFT JOIN departments d ON d.id = t.department_id
 	LEFT JOIN vote_choices vc ON vc.team_id = t.id
-	GROUP BY f.id, t.id
+	GROUP BY f.id, t.id, d.name
 ), ranked AS (
 	SELECT *, rank() OVER (PARTITION BY field_id ORDER BY r1 DESC, r2 DESC, r3 DESC) AS rnk FROM counted
 )
-SELECT field_id, field_name, team_id, team_name, r1, r2, r3, r1 + r2 + r3, rnk,
+SELECT field_id, field_name, team_id, team_name, dept, r1, r2, r3, r1 + r2 + r3, rnk,
        count(*) OVER (PARTITION BY field_id, rnk) > 1
 FROM ranked
 ORDER BY sort_order, rnk, team_order`
@@ -348,8 +363,8 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 			if t.Tied {
 				rank = "공동 " + rank
 			}
-			b.Sheet(t.FieldName, "순위", "팀", "1위 표", "2위 표", "3위 표", "합계").
-				Add(rank, t.TeamName, t.First, t.Second, t.Third, t.Total)
+			b.Sheet(t.FieldName, "학부", "학과", "팀", "순위", "1위 표", "2위 표", "3위 표", "합계").
+				Add(t.FieldName, cmp.Or(t.Dept, "-"), t.TeamName, rank, t.First, t.Second, t.Third, t.Total)
 		}
 	}
 	if choice.voters {
@@ -368,7 +383,7 @@ func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	rows, err := h.db.Query(ctx, `
 		SELECT COALESCE(v.voter_student_no, v.voter_org), v.voter_name,
 		       CASE v.voter_type WHEN 'staff' THEN '교직원' WHEN 'industry' THEN '산업체' ELSE f.name END,
-		       COALESCE(d.name, '-'),
+		       COALESCE(d.name, CASE WHEN v.voter_type = 'staff' THEN v.voter_org END, '-'),
 		       to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
 		FROM votes v
 		LEFT JOIN departments d ON d.id = v.department_id
@@ -377,7 +392,7 @@ func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 	if err != nil {
 		return err
 	}
-	voters := b.Sheet("투표자 명단", "학번 / 사번 / 업체명", "이름", "소속", "학과", "투표 시각")
+	voters := b.Sheet("투표자 명단", "학번 / 사번 / 업체명", "이름", "소속", "학과 / 부서", "투표 시각")
 	var no, name, field, dept, at string
 	_, err = pgx.ForEachRow(rows, []any{&no, &name, &field, &dept, &at}, func() error {
 		voters.Add(no, name, field, dept, at)

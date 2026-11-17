@@ -20,6 +20,7 @@ INSERT INTO fields (id, name, sort_order) VALUES
 CREATE TABLE teams (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     field_id    smallint NOT NULL REFERENCES fields(id),
+    department_id bigint,         -- 학과 (명단 엑셀의 학과 열, 같은 학부의 학과만 — 아래 departments 뒤에서 FK 추가)
     name        text NOT NULL,
     sort_order  integer NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
@@ -112,6 +113,7 @@ CREATE TABLE departments (
     UNIQUE (field_id, name),
     UNIQUE (id, field_id)
 );
+ALTER TABLE teams ADD FOREIGN KEY (department_id, field_id) REFERENCES departments(id, field_id);
 
 INSERT INTO departments (field_id, name, sort_order) VALUES
     (1, '기계공학과',           1),
@@ -130,8 +132,8 @@ INSERT INTO departments (field_id, name, sort_order) VALUES
     (2, 'AI 융합서비스학과(조기취업계약학과)', 7),
     (3, '경영학과', 1),
     (3, '세무회계과', 2),
-    (3, '부동산경영과', 3),
-    (3, '사회복지과', 4),
+    (3, '부동산경영학과', 3),
+    (3, '사회복지학과', 4),
     (3, '공공행정서비스과', 5),
     (3, '항공서비스과', 6),
     (3, '중국어비즈니스과', 7),
@@ -140,10 +142,10 @@ INSERT INTO departments (field_id, name, sort_order) VALUES
     (3, '유아교육학과', 10),
     (3, '청소년교육상담과', 11),
     (4, '산업디자인학과', 1),
-    (4, '패션·리빙디자인과', 2),
+    (4, '패션리빙디자인과', 2),
     (4, '커뮤니케이션디자인과', 3),
     (4, 'AI미디어디자인학과', 4),
-    (4, '사회체육과', 5),
+    (4, '사회체육학과', 5),
     (4, '뷰티매니지먼트과 방송스타일디렉터전공', 6),
     (4, '보건의료정보과', 7),
     (4, '실용음악과', 8),
@@ -154,7 +156,7 @@ CREATE TABLE votes (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     voter_type        text NOT NULL DEFAULT 'student' CHECK (voter_type IN ('student', 'staff', 'industry')),  -- 학생 / 교직원 / 산업체
     voter_student_no  text CHECK (btrim(voter_student_no) <> ''),  -- 학번·사번 (산업체는 없음)
-    voter_org         text CHECK (btrim(voter_org) <> ''),         -- 업체명 (산업체만)
+    voter_org         text CHECK (btrim(voter_org) <> ''),         -- 산업체는 업체명, 교직원은 부서
     voter_name        text NOT NULL CHECK (btrim(voter_name) <> ''),
     voter_field_id    smallint,
     department_id     bigint,
@@ -163,7 +165,7 @@ CREATE TABLE votes (
     -- 학생: 학번·학부·학과 / 교직원: 사번만 / 산업체: 업체명만 (학부·학과 없음)
     CONSTRAINT votes_voter_check CHECK (
         (voter_type = 'student'  AND voter_student_no IS NOT NULL AND voter_org IS NULL     AND voter_field_id IS NOT NULL AND department_id IS NOT NULL)
-     OR (voter_type = 'staff'    AND voter_student_no IS NOT NULL AND voter_org IS NULL     AND voter_field_id IS NULL     AND department_id IS NULL)
+     OR (voter_type = 'staff'    AND voter_student_no IS NOT NULL AND voter_org IS NOT NULL AND voter_field_id IS NULL     AND department_id IS NULL)
      OR (voter_type = 'industry' AND voter_student_no IS NULL     AND voter_org IS NOT NULL AND voter_field_id IS NULL     AND department_id IS NULL))
 );
 CREATE UNIQUE INDEX votes_voter_student_no_key ON votes (voter_student_no) WHERE voter_student_no IS NOT NULL;  -- 학번·사번 1개당 1회

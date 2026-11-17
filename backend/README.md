@@ -19,7 +19,7 @@ TEST_DATABASE_URL=postgres:///simsa_test go test ./cmd/server -run E2E -v
 | 패키지 | 역할 |
 |---|---|
 | `cmd/server` | 서버 시작, 경로 연결, 통합 테스트 |
-| `internal/auth` | 관리자 로그인(비밀번호), 심사단 로그인(학부·팀·이름·학번 + 자리 확보), 세션, 권한 검사 |
+| `internal/auth` | 관리자 로그인(비밀번호), 심사단 로그인(팀·이름·학번 + 자리 확보), 세션, 권한 검사 |
 | `internal/roster` | 전체 명단 엑셀 미리보기·승인 반영(학부별 자동 분리), 분야별 명단 |
 | `internal/judging` | 심사단 점수 저장·제출, 진행 현황, 제출 해제, 심사단 해제, 평가 초기화 |
 | `internal/results` | 심사 결과 계산, 엑셀·PDF |
@@ -32,7 +32,7 @@ TEST_DATABASE_URL=postgres:///simsa_test go test ./cmd/server -run E2E -v
 ## API
 | 경로 | 권한 | 설명 |
 |---|---|---|
-| `GET /api/options` | 누구나 | 학부·학과·팀 목록(팀원 정보 없음), 심사·투표 상태 |
+| `GET /api/options` | 누구나 | 학부·학과·팀 목록(팀마다 학과 id, 팀원 정보 없음), 심사·투표 상태 |
 | `POST /api/auth/login` | 누구나 | 관리자 로그인 (admin + 비밀번호) |
 | `POST /api/auth/judge` | 누구나 | 심사단 로그인 (`teamId`, `studentNo`, `name`) — 팀당 2명, 한 사람 한 팀 |
 | `POST /api/auth/logout`, `GET /api/auth/me` | 로그인 | |

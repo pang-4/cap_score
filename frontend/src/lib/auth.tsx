@@ -7,6 +7,8 @@ import type { Role, Session } from './types'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
+  // 로그아웃 중에는 Guard가 로그인 화면으로 보내지 않고 첫 화면 이동을 기다린다
+  const [leaving, setLeaving] = useState(false)
   const navigate = useNavigate()
 
   const clear = () => {
@@ -25,18 +27,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const start = async (path: string, body: unknown) => {
     const { token, ...next } = await api.send<Session & { token: string }>('POST', path, body)
     setToken(token)
+    setLeaving(false)
     setSession(next)
     return next
   }
 
   const value: AuthValue = {
     session,
+    leaving,
     adminLogin: (username, password) => start('/auth/login', { username, password }),
     judgeLogin: (teamId, studentNo, name) => start('/auth/judge', { teamId, studentNo, name }),
     logout: () => {
       api.send('POST', '/auth/logout').catch(() => {})
-      clear()
+      setLeaving(true)
       navigate('/', { replace: true })
+      clear()
     },
   }
 
@@ -45,7 +50,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 // Guard는 역할이 맞지 않으면 그 역할의 로그인 화면으로 보낸다.
 export function Guard({ role, children }: { role: Role; children: ReactNode }) {
-  const { session } = useAuth()
+  const { session, leaving } = useAuth()
+  if (!session && leaving) return null
   if (!session || session.role !== role) return <Navigate to={role === 'admin' ? '/admin/login' : '/login'} replace />
   return children
 }

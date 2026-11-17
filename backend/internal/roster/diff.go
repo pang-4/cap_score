@@ -23,7 +23,10 @@ type TeamChange struct {
 	Name        string `json:"name"`
 	OrderBefore int    `json:"orderBefore,omitempty"`
 	OrderAfter  int    `json:"orderAfter,omitempty"`
+	DeptBefore  string `json:"departmentBefore,omitempty"`
+	DeptAfter   string `json:"departmentAfter,omitempty"`
 	id          int64
+	deptID      int64
 	key         teamKey
 }
 
@@ -52,9 +55,11 @@ func (d Diff) Token() string {
 }
 
 type dbTeam struct {
-	id    int64
-	order int
-	field string
+	id     int64
+	order  int
+	field  string
+	deptID int64 // 학과가 없으면 0 (학과 저장 전에 올린 명단)
+	dept   string
 }
 
 type dbMember struct {
@@ -76,9 +81,10 @@ type current struct {
 
 func loadCurrent(ctx context.Context, tx pgx.Tx, lock bool) (current, error) {
 	cur := current{teams: map[teamKey]dbTeam{}, members: map[memberKey]dbMember{}}
-	sql := `SELECT t.id, t.field_id, f.name, t.name, t.sort_order FROM teams t JOIN fields f ON f.id = t.field_id`
+	sql := `SELECT t.id, t.field_id, f.name, t.name, t.sort_order, COALESCE(d.id, 0), COALESCE(d.name, '')
+		FROM teams t JOIN fields f ON f.id = t.field_id LEFT JOIN departments d ON d.id = t.department_id`
 	if lock {
-		sql = `SELECT t.id, t.field_id, f.name, t.name, t.sort_order FROM teams t JOIN fields f ON f.id = t.field_id FOR UPDATE OF t`
+		sql += ` FOR UPDATE OF t`
 	}
 	rows, err := tx.Query(ctx, sql)
 	if err != nil {
@@ -86,7 +92,7 @@ func loadCurrent(ctx context.Context, tx pgx.Tx, lock bool) (current, error) {
 	}
 	var t dbTeam
 	var k teamKey
-	if _, err := pgx.ForEachRow(rows, []any{&t.id, &k.fieldID, &t.field, &k.name, &t.order}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&t.id, &k.fieldID, &t.field, &k.name, &t.order, &t.deptID, &t.dept}, func() error {
 		cur.teams[k] = t
 		return nil
 	}); err != nil {
@@ -112,11 +118,13 @@ func loadCurrent(ctx context.Context, tx pgx.Tx, lock bool) (current, error) {
 func computeDiff(cur current, rows []row) Diff {
 	fieldName := map[int64]string{}
 	wantTeams := map[teamKey]int{}
+	wantDept := map[teamKey]row{}
 	wantMembers := map[memberKey]string{}
 	for _, r := range rows {
 		k := teamKey{r.fieldID, r.team}
 		fieldName[r.fieldID] = r.field
 		wantTeams[k] = r.order
+		wantDept[k] = r
 		wantMembers[memberKey{k, r.studentNo}] = r.name
 	}
 	for k, t := range cur.teams {
@@ -128,16 +136,24 @@ func computeDiff(cur current, rows []row) Diff {
 	var d Diff
 	for k, order := range wantTeams {
 		have, ok := cur.teams[k]
+		want := wantDept[k]
 		switch {
 		case !ok:
-			d.Teams = append(d.Teams, TeamChange{Action: actionAdd, Name: k.name, OrderAfter: order, key: k})
-		case have.order != order:
-			d.Teams = append(d.Teams, TeamChange{Action: actionUpdate, Name: k.name, OrderBefore: have.order, OrderAfter: order, id: have.id, key: k})
+			d.Teams = append(d.Teams, TeamChange{Action: actionAdd, Name: k.name, OrderAfter: order,
+				DeptAfter: want.dept, deptID: want.deptID, key: k})
+		case have.order != order || have.deptID != want.deptID:
+			c := TeamChange{Action: actionUpdate, Name: k.name, OrderBefore: have.order, OrderAfter: order,
+				deptID: want.deptID, id: have.id, key: k}
+			if have.deptID != want.deptID {
+				c.DeptBefore, c.DeptAfter = have.dept, want.dept
+			}
+			d.Teams = append(d.Teams, c)
 		}
 	}
 	for k, have := range cur.teams {
 		if _, ok := wantTeams[k]; !ok {
-			d.Teams = append(d.Teams, TeamChange{Action: actionRemove, Name: k.name, OrderBefore: have.order, id: have.id, key: k})
+			d.Teams = append(d.Teams, TeamChange{Action: actionRemove, Name: k.name, OrderBefore: have.order,
+				DeptBefore: have.dept, id: have.id, key: k})
 		}
 	}
 
@@ -187,11 +203,12 @@ func apply(ctx context.Context, tx pgx.Tx, cur current, d Diff) error {
 		switch c.Action {
 		case actionAdd:
 			var id int64
-			err = tx.QueryRow(ctx, `INSERT INTO teams (field_id, name, sort_order) VALUES ($1, $2, $3) RETURNING id`,
-				c.key.fieldID, c.Name, c.OrderAfter).Scan(&id)
+			err = tx.QueryRow(ctx, `INSERT INTO teams (field_id, department_id, name, sort_order) VALUES ($1, $2, $3, $4) RETURNING id`,
+				c.key.fieldID, c.deptID, c.Name, c.OrderAfter).Scan(&id)
 			teamIDs[c.key] = id
 		case actionUpdate:
-			_, err = tx.Exec(ctx, `UPDATE teams SET sort_order = $1, updated_at = now() WHERE id = $2`, c.OrderAfter, c.id)
+			_, err = tx.Exec(ctx, `UPDATE teams SET sort_order = $1, department_id = $2, updated_at = now() WHERE id = $3`,
+				c.OrderAfter, c.deptID, c.id)
 		}
 		if err != nil {
 			return err

@@ -94,9 +94,11 @@ func writeSheet(f *excelize.File, s *Sheet, headerStyle int) error {
 	if err := f.SetCellStyle(s.Name, "A1", last, headerStyle); err != nil {
 		return err
 	}
-	lastCol, _ := excelize.ColumnNumberToName(len(s.Headers))
-	if err := f.SetColWidth(s.Name, "A", lastCol, 18); err != nil {
-		return err
+	for i, w := range s.colChars() { // 긴 학과 이름도 잘리지 않게 열마다 내용 길이에 맞춤
+		col, _ := excelize.ColumnNumberToName(i + 1)
+		if err := f.SetColWidth(s.Name, col, col, min(max(float64(w)*1.1+2, 10), 60)); err != nil {
+			return err
+		}
 	}
 	for i, row := range s.Rows {
 		cells := make([]any, len(row))
@@ -111,6 +113,30 @@ func writeSheet(f *excelize.File, s *Sheet, headerStyle int) error {
 	return nil
 }
 
+// colChars는 열마다 가장 긴 칸의 글자 폭이다 (한글 등 넓은 글자는 2칸으로 센다).
+func (s *Sheet) colChars() []int {
+	widths := make([]int, len(s.Headers))
+	measure := func(i int, v any) {
+		n := 0
+		for _, r := range fmt.Sprint(v) {
+			n++
+			if r >= 0x1100 {
+				n++
+			}
+		}
+		widths[i] = max(widths[i], n)
+	}
+	for i, h := range s.Headers {
+		measure(i, h)
+	}
+	for _, row := range s.Rows {
+		for i, v := range row {
+			measure(i, v)
+		}
+	}
+	return widths
+}
+
 func (b *Book) WritePDF(w io.Writer) error {
 	pdf := fpdf.New("L", "mm", "A4", "")
 	pdf.AddUTF8FontFromBytes("nanum", "", koreanFont)
@@ -122,17 +148,32 @@ func (b *Book) WritePDF(w io.Writer) error {
 		pdf.AddPage()
 		pdf.SetFont("nanum", "", 14)
 		pdf.CellFormat(0, 10, b.Title+" — "+s.Name, "", 1, "L", false, 0, "")
-		colW := (pageW - left - right) / float64(len(s.Headers))
-
 		pdf.SetFont("nanum", "", 9)
+		// 열 폭: 가장 긴 글자 + 여백을 기준으로 정하고, 합이 쪽 너비에 맞도록 늘리거나 줄인다
+		colW := make([]float64, len(s.Headers))
+		sum := 0.0
+		for i, h := range s.Headers {
+			colW[i] = pdf.GetStringWidth(h)
+			for _, row := range s.Rows {
+				if i < len(row) {
+					colW[i] = max(colW[i], pdf.GetStringWidth(fmt.Sprint(row[i])))
+				}
+			}
+			colW[i] += 4
+			sum += colW[i]
+		}
+		for i := range colW {
+			colW[i] *= (pageW - left - right) / sum
+		}
+
 		pdf.SetFillColor(230, 230, 230)
-		for _, h := range s.Headers {
-			pdf.CellFormat(colW, 7, h, "1", 0, "C", true, 0, "")
+		for i, h := range s.Headers {
+			pdf.CellFormat(colW[i], 7, h, "1", 0, "C", true, 0, "")
 		}
 		pdf.Ln(-1)
 		for _, row := range s.Rows {
-			for _, v := range row {
-				pdf.CellFormat(colW, 6, fmt.Sprint(v), "1", 0, "C", false, 0, "")
+			for i, v := range row {
+				pdf.CellFormat(colW[i], 6, fmt.Sprint(v), "1", 0, "C", false, 0, "")
 			}
 			pdf.Ln(-1)
 		}

@@ -80,10 +80,11 @@ type memberView struct {
 }
 
 type teamView struct {
-	ID      int64        `json:"id"`
-	Name    string       `json:"name"`
-	Order   int          `json:"order"`
-	Members []memberView `json:"members"`
+	ID         int64        `json:"id"`
+	Name       string       `json:"name"`
+	Order      int          `json:"order"`
+	Department string       `json:"department"` // 학과 저장 전에 올린 명단이면 빈 문자열
+	Members    []memberView `json:"members"`
 }
 
 // roster는 분야 하나의 명단을 팀순서대로 보여준다. 심사단은 앞에, 나머지 팀원은 학번순.
@@ -94,17 +95,18 @@ func (h *Handler) roster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.db.Query(r.Context(), `
-		SELECT t.id, t.name, t.sort_order,
+		SELECT t.id, t.name, t.sort_order, COALESCE(d.name, ''),
 		       COALESCE(json_agg(json_build_object(
 		           'id', m.id, 'studentNo', m.student_no, 'name', m.name,
 		           'judge', CASE WHEN j.id IS NULL THEN NULL
 		                    ELSE json_build_object('id', j.id, 'slot', j.slot, 'submitted', j.submitted_at IS NOT NULL) END)
 		         ORDER BY j.slot NULLS LAST, m.student_no) FILTER (WHERE m.id IS NOT NULL), '[]')
 		FROM teams t
+		LEFT JOIN departments d ON d.id = t.department_id
 		LEFT JOIN members m ON m.team_id = t.id
 		LEFT JOIN judges j ON j.member_id = m.id
 		WHERE t.field_id = $1
-		GROUP BY t.id ORDER BY t.sort_order`, fieldID)
+		GROUP BY t.id, d.name ORDER BY t.sort_order`, fieldID)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -146,11 +148,11 @@ type previewResponse struct {
 // plan은 미리보기와 승인이 똑같이 쓰는 계산이다: 해석 → 검사 → DB와 비교.
 func plan(ctx context.Context, tx pgx.Tx, data []byte, lock bool) (current, previewResponse, error) {
 	var resp previewResponse
-	fieldIDs, names, err := loadFields(ctx, tx)
+	cat, names, err := loadCatalog(ctx, tx)
 	if err != nil {
 		return current{}, resp, err
 	}
-	rows, problems, err := parseSheet(bytes.NewReader(data), fieldIDs)
+	rows, problems, err := parseSheet(bytes.NewReader(data), cat)
 	if err != nil {
 		return current{}, resp, err
 	}
@@ -169,22 +171,33 @@ func plan(ctx context.Context, tx pgx.Tx, data []byte, lock bool) (current, prev
 	return cur, resp, nil
 }
 
-// loadFields는 학부 이름 비교 키 → id와, 표시 순서대로의 학부 목록을 돌려준다.
-func loadFields(ctx context.Context, tx pgx.Tx) (map[string]int64, []fieldCount, error) {
+// loadCatalog는 학부·학과 이름 비교표와, 표시 순서대로의 학부 목록을 돌려준다.
+func loadCatalog(ctx context.Context, tx pgx.Tx) (catalog, []fieldCount, error) {
+	cat := catalog{fieldIDs: map[string]int64{}, depts: map[int64]map[string]dept{}}
 	rows, err := tx.Query(ctx, `SELECT id, name FROM fields ORDER BY sort_order`)
 	if err != nil {
-		return nil, nil, err
+		return cat, nil, err
 	}
-	ids := map[string]int64{}
 	var list []fieldCount
-	var id int64
+	var id, fieldID int64
 	var name string
-	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
-		ids[fieldKey(name)] = id
+	if _, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+		cat.fieldIDs[fieldKey(name)] = id
+		cat.depts[id] = map[string]dept{}
 		list = append(list, fieldCount{id: id, Name: name})
 		return nil
+	}); err != nil {
+		return cat, nil, err
+	}
+	rows, err = tx.Query(ctx, `SELECT id, field_id, name FROM departments`)
+	if err != nil {
+		return cat, nil, err
+	}
+	_, err = pgx.ForEachRow(rows, []any{&id, &fieldID, &name}, func() error {
+		cat.depts[fieldID][deptKey(name)] = dept{id: id, name: name}
+		return nil
 	})
-	return ids, list, err
+	return cat, list, err
 }
 
 func countByField(rows []row, fields []fieldCount) []fieldCount {

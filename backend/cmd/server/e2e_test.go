@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,14 @@ const (
 )
 
 var fieldNames = []string{"SMART", "AI.SW", "HUMAN", "ART"} // 엑셀 표기 그대로 (AI.SW = AI·SW)
+
+// 학부별 시험 학과: 엑셀 표기 → DB 학과 이름. 띄어쓰기·가운뎃점·"학과/과" 차이를 맞추는지 확인한다.
+var fieldDepts = [][2]string{
+	{"기계공학과", "기계공학과"},
+	{"컴퓨터 공학과", "컴퓨터공학과"},
+	{"사회복지과", "사회복지학과"},
+	{"패션·리빙디자인과", "패션리빙디자인과"},
+}
 
 func TestE2E(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -60,6 +69,14 @@ func TestE2E(t *testing.T) {
 	if len(bad.Problems) == 0 || bad.Token != "" {
 		t.Fatalf("팀순서가 다른 줄을 통과시킴: %+v", bad.Problems)
 	}
+	var badDept preview
+	admin.upload(200, "/api/admin/roster/preview", rosterFile(t, func(r [][]any) [][]any {
+		r[0][1] = "없는학과"
+		return r
+	}), "", &badDept)
+	if len(badDept.Problems) != 1 || !strings.Contains(badDept.Problems[0], "없는 학과") || badDept.Token != "" {
+		t.Fatalf("없는 학과를 통과시킴: %+v", badDept.Problems)
+	}
 	var pv preview
 	file := rosterFile(t, nil)
 	admin.upload(200, "/api/admin/roster/preview", file, "", &pv)
@@ -74,6 +91,19 @@ func TestE2E(t *testing.T) {
 	team := func(field, n int) int64 { return opts.Fields[field-1].Teams[n-1].ID }
 	if opts.Fields[1].Name != "AI·SW" || len(opts.Fields[0].Teams) != teamsPerField || opts.Fields[0].Teams[0].Name != "팀01" {
 		t.Fatalf("공개 목록 이상: %+v", opts.Fields[:2])
+	}
+	for i, f := range opts.Fields { // 모든 팀이 엑셀 표기와 다른 DB 학과 이름에 연결됨
+		var want int64
+		for _, d := range f.Departments {
+			if d.Name == fieldDepts[i][1] {
+				want = d.ID
+			}
+		}
+		for _, tm := range f.Teams {
+			if want == 0 || tm.DepartmentID == nil || *tm.DepartmentID != want {
+				t.Fatalf("%s %s 팀 학과 연결 이상: %v (기대 %s)", f.Name, tm.Name, tm.DepartmentID, fieldDepts[i][1])
+			}
+		}
 	}
 
 	t.Log("심사단 로그인: 명단에 없음 → 거부, 팀당 2명까지, 같은 팀 다시 로그인 가능")
@@ -218,7 +248,9 @@ func TestE2E(t *testing.T) {
 	staff := ballot("S001", normal)
 	delete(staff, "departmentId")
 	staff["voterType"] = "staff"
-	public.expect(204, "POST", "/api/vote", staff, nil) // 교직원: 학과 없이 투표
+	public.expect(400, "POST", "/api/vote", staff, nil) // 교직원은 부서 필수
+	staff["organization"] = "교무처"
+	public.expect(204, "POST", "/api/vote", staff, nil) // 교직원: 학과 없이 부서·사번·이름으로 투표
 	public.expect(409, "POST", "/api/vote", staff, nil) // 같은 사번 다시 투표 불가
 	staff["studentNo"], staff["departmentId"] = "S002", opts.Fields[0].Departments[0].ID
 	public.expect(400, "POST", "/api/vote", staff, nil) // 교직원은 학과를 고를 수 없음
@@ -278,6 +310,31 @@ func TestE2E(t *testing.T) {
 	if got := sheetsOf("/api/admin/voting/export/xlsx?part=voters"); strings.Join(got, ",") != "투표자 명단" {
 		t.Fatalf("명단만 내보내기 시트: %v", got)
 	}
+	for path, want := range map[string]string{ // 결과 엑셀: 학부, 학과(DB 이름), 팀 순서로 시작
+		"/api/admin/results/export/xlsx":                     "학부,학과,팀,평균,순위,누적 총점,평가 인원|SMART,기계공학과",
+		"/api/admin/voting/export/xlsx?part=results&field=4": "학부,학과,팀,순위,1위 표,2위 표,3위 표,합계|ART,패션리빙디자인과",
+	} {
+		x, err := excelize.OpenReader(bytes.NewReader(admin.expect(200, "GET", path, nil, nil)))
+		must(t, err)
+		sheet := "SMART"
+		if strings.Contains(path, "field=4") {
+			sheet = "ART"
+		}
+		rows, err := x.GetRows(sheet)
+		must(t, err)
+		if got := strings.Join(rows[0], ",") + "|" + strings.Join(rows[1][:2], ","); got != want {
+			t.Fatalf("%s 열 이상: %s", path, got)
+		}
+	}
+	vx, err := excelize.OpenReader(bytes.NewReader(admin.expect(200, "GET", "/api/admin/voting/export/xlsx?part=voters", nil, nil)))
+	must(t, err)
+	vrows, err := vx.GetRows("투표자 명단")
+	must(t, err)
+	if !slices.ContainsFunc(vrows, func(r []string) bool {
+		return len(r) > 3 && r[0] == "S001" && r[2] == "교직원" && r[3] == "교무처"
+	}) {
+		t.Fatalf("투표자 명단에 교직원 부서가 없음: %v", vrows[:min(4, len(vrows))])
+	}
 	if got := sheetsOf(fmt.Sprintf("/api/admin/voting/export/xlsx?part=results&field=%d", opts.Fields[2].ID)); strings.Join(got, ",") != "HUMAN" {
 		t.Fatalf("HUMAN만 내보내기 시트: %v", got)
 	}
@@ -323,10 +380,14 @@ type options struct {
 	Fields []struct {
 		ID          int64
 		Name        string
-		Departments []struct{ ID int64 }
-		Teams       []struct {
+		Departments []struct {
 			ID   int64
 			Name string
+		}
+		Teams []struct {
+			ID           int64
+			Name         string
+			DepartmentID *int64
 		}
 	}
 }
@@ -373,10 +434,10 @@ func rosterFile(t *testing.T, edit func([][]any) [][]any) []byte {
 				members = 1
 			}
 			for m := 1; m <= members; m++ {
-				rows = append(rows, []any{field, "학과", fmt.Sprintf("팀%02d", n), "과제", memberName(f+1, n, m), studentNo(f+1, n, m), order})
+				rows = append(rows, []any{field, fieldDepts[f][0], fmt.Sprintf("팀%02d", n), "과제", memberName(f+1, n, m), studentNo(f+1, n, m), order})
 			}
 			if (f == 0 && n == 3) || (f == 1 && n == 1) {
-				rows = append(rows, []any{field, "학과", fmt.Sprintf("팀%02d", n), "과제", "겸직자", multiNo, order})
+				rows = append(rows, []any{field, fieldDepts[f][0], fmt.Sprintf("팀%02d", n), "과제", "겸직자", multiNo, order})
 			}
 		}
 	}
