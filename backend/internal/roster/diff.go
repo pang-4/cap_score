@@ -238,5 +238,14 @@ func apply(ctx context.Context, tx pgx.Tx, cur current, d Diff) error {
 			}
 		}
 	}
-	return nil
+
+	return dropOwnTeamScores(ctx, tx)
+}
+
+// dropOwnTeamScores는 명단이 바뀌어 심사단이 평가하던 팀의 팀원이 되었으면 그 점수를 지운다 (본인 팀은 평가 불가).
+func dropOwnTeamScores(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `
+		DELETE FROM evaluations e USING judges j, members m
+		WHERE e.judge_id = j.id AND m.team_id = e.team_id AND m.student_no = j.student_no`)
+	return err
 }

@@ -14,6 +14,7 @@ import { Home } from './pages/Home'
 import { Judge } from './pages/Judge'
 import { Login } from './pages/Login'
 import { Vote } from './pages/Vote'
+import { VoteCheck } from './pages/VoteCheck'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -23,6 +24,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
           <Route path="/vote" element={<Vote />} />
+          <Route path="/vote/check" element={<VoteCheck />} />
           <Route path="/judge" element={<Guard role="student"><Judge /></Guard>} />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/admin" element={<Guard role="admin"><AdminLayout /></Guard>}>

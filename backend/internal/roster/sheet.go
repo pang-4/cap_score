@@ -112,7 +112,7 @@ func parseSheet(r io.Reader, cat catalog) (rows []row, problems []string, err er
 	for i, cells := range all[1:] {
 		get := func(col string) string {
 			if j := index[col]; j < len(cells) {
-				return numberText(strings.TrimSpace(cells[j]))
+				return numberText(httpx.CleanText(cells[j]))
 			}
 			return ""
 		}
@@ -144,7 +144,7 @@ func parseSheet(r io.Reader, cat catalog) (rows []row, problems []string, err er
 			continue
 		}
 		rows = append(rows, row{line: line, fieldID: fieldID, deptID: d.id, field: values[0], team: values[1],
-			dept: d.name, name: values[2], studentNo: values[3], order: order})
+			dept: d.name, name: values[2], studentNo: httpx.CleanID(values[3]), order: order})
 	}
 	return rows, problems, nil
 }
@@ -199,14 +199,19 @@ func check(rows []row) (problems, warnings []string) {
 			warnings = append(warnings, fmt.Sprintf("학번 %s의 이름이 줄마다 다릅니다: %s (팀마다 그 줄의 이름으로 로그인)", no, strings.Join(sortedKeys(names[no]), ", ")))
 		}
 	}
-	multi := 0
+	multi := 0 // 같은 학부의 여러 팀에 이름이 있는 사람 (다른 학부 팀끼리는 따로 심사단 가능)
 	for _, teams := range teamsOf {
-		if len(teams) > 1 {
-			multi++
+		seen := map[int64]bool{}
+		for k := range teams {
+			if seen[k.fieldID] {
+				multi++
+				break
+			}
+			seen[k.fieldID] = true
 		}
 	}
 	if multi > 0 {
-		warnings = append(warnings, fmt.Sprintf("여러 팀에 이름이 있는 학번 %d명: 이 사람들은 먼저 로그인한 한 팀에서만 심사단이 됩니다.", multi))
+		warnings = append(warnings, fmt.Sprintf("같은 학부의 여러 팀에 이름이 있는 학번 %d명: 학부마다 먼저 로그인한 한 팀에서만 심사단이 되고, 본인이 속한 팀은 모두 평가하지 않습니다.", multi))
 	}
 	var small []string
 	for k, members := range inTeam {

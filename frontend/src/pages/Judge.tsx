@@ -37,9 +37,10 @@ function Sheet({ sheet, reload }: { sheet: JudgingSheet; reload: () => void }) {
   const submit = useAction()
   const editable = sheet.judging === 'open' && !sheet.finalized && !sheet.submitted
 
+  // 확인은 브라우저 팝업(confirm) 대신 화면 안에서 받는다. 카카오톡 등 앱 안 브라우저는 팝업을 막아 제출이 안 될 수 있다.
+  const [confirming, setConfirming] = useState(false)
   const doSubmit = () => {
-    if (!confirm(submitMessage(sheet.teams))) return
-    submit.run(() => api.send('POST', '/judging/submit').then(reload))
+    submit.run(() => api.send('POST', '/judging/submit').then(reload)).then(() => setConfirming(false))
   }
 
   return (
@@ -70,7 +71,17 @@ function Sheet({ sheet, reload }: { sheet: JudgingSheet; reload: () => void }) {
       {editable && (
         <div className="sticky-actions">
           <Alert>{submit.error}</Alert>
-          <Button onClick={doSubmit} busy={submit.busy}>최종 제출</Button>
+          {confirming ? (
+            <div className="submit-confirm stack">
+              <p className="submit-confirm__text">{submitMessage(sheet.teams)}</p>
+              <div className="row">
+                <Button onClick={doSubmit} busy={submit.busy}>제출하기</Button>
+                <Button variant="ghost" onClick={() => setConfirming(false)} disabled={submit.busy}>취소</Button>
+              </div>
+            </div>
+          ) : (
+            <Button onClick={() => setConfirming(true)}>최종 제출</Button>
+          )}
         </div>
       )}
     </div>

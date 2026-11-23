@@ -4,8 +4,10 @@ package roster
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,6 +36,144 @@ func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 	mux.HandleFunc("POST /api/admin/roster/apply", admin(h.apply))
 	mux.HandleFunc("GET /api/admin/fields", admin(h.fields))
 	mux.HandleFunc("GET /api/admin/fields/{fieldId}/roster", admin(h.roster))
+	mux.HandleFunc("PATCH /api/admin/members/{id}", admin(h.editMember))
+	mux.HandleFunc("POST /api/admin/teams/{teamId}/members", admin(h.addMember))
+	mux.HandleFunc("DELETE /api/admin/members/{id}", admin(h.removeMember))
+}
+
+// readMember는 학번·이름 입력을 정리하고 검사한다.
+func readMember(w http.ResponseWriter, r *http.Request) (memberEdit, bool) {
+	var req memberEdit
+	if !httpx.ReadJSON(w, r, &req) {
+		return req, false
+	}
+	req.StudentNo, req.Name = httpx.CleanID(req.StudentNo), httpx.CleanText(req.Name)
+	switch {
+	case req.StudentNo == "" || req.Name == "":
+		httpx.Fail(w, httpx.BadRequest("학번과 이름을 모두 입력하세요."))
+		return req, false
+	case utf8.RuneCountInString(req.StudentNo) > maxCellLen || utf8.RuneCountInString(req.Name) > maxCellLen:
+		httpx.Fail(w, httpx.BadRequest("글자 수가 너무 많습니다."))
+		return req, false
+	}
+	return req, true
+}
+
+// lockRoster는 결과 확정 전인지 확인한다 (확정 후에는 명단을 바꿀 수 없음).
+func lockRoster(ctx context.Context, tx pgx.Tx) error {
+	st, err := ops.LockState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return st.RequireNotFinalized()
+}
+
+// addMember는 명단에 없던 팀원을 팀에 추가한다.
+func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
+	teamID, err := httpx.PathID(r, "teamId")
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	req, ok := readMember(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	detail := map[string]any{"teamId": teamID, "member": req}
+	err = h.ops.Tx(ctx, auth.SessionFrom(ctx).Actor(), "member.add", detail, func(tx pgx.Tx) error {
+		if err := lockRoster(ctx, tx); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO members (team_id, student_no, name) SELECT id, $2, $3 FROM teams WHERE id = $1`,
+			teamID, req.StudentNo, req.Name)
+		switch {
+		case ops.IsUniqueViolation(err, "members_team_id_student_no_key"):
+			return httpx.Conflict("이 팀에 이미 있는 학번입니다.")
+		case err != nil:
+			return err
+		case tag.RowsAffected() == 0:
+			return httpx.NotFound("팀을 찾을 수 없습니다. 명단을 새로 고쳐 보세요.")
+		}
+		return dropOwnTeamScores(ctx, tx) // 같은 학부 다른 팀 심사단이 이 팀을 평가했으면 그 점수는 지움
+	})
+	httpx.Done(w, err)
+}
+
+// removeMember는 팀원을 명단에서 뺀다. 심사단이면 심사단 자리·점수·로그인도 함께 지워진다 (CASCADE). 지우기 전 자동 백업.
+func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathID(r, "id")
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	detail := map[string]any{"memberId": id}
+	err = h.ops.BackupTx(ctx, auth.SessionFrom(ctx).Actor(), "member.remove", detail, func(tx pgx.Tx) error {
+		if err := lockRoster(ctx, tx); err != nil {
+			return err
+		}
+		var m memberEdit
+		var teamID int64
+		var judge bool
+		err := tx.QueryRow(ctx, `
+			DELETE FROM members m WHERE id = $1
+			RETURNING student_no, name, team_id, EXISTS (SELECT 1 FROM judges j WHERE j.member_id = m.id)`, id).
+			Scan(&m.StudentNo, &m.Name, &teamID, &judge)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.NotFound("팀원을 찾을 수 없습니다. 명단을 새로 고쳐 보세요.")
+		}
+		detail["member"], detail["teamId"], detail["wasJudge"] = m, teamID, judge
+		return err
+	})
+	httpx.Done(w, err)
+}
+
+type memberEdit struct {
+	StudentNo string `json:"studentNo"`
+	Name      string `json:"name"`
+}
+
+// editMember는 등록된 팀원 한 명의 학번·이름을 고친다 (엑셀 오타 바로잡기).
+// 심사단이면 심사단 학번도 함께 바뀌고(FK ON UPDATE CASCADE), 로그인·점수는 그대로 유지된다.
+func (h *Handler) editMember(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathID(r, "id")
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	req, ok := readMember(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	detail := map[string]any{"memberId": id, "after": req}
+	err = h.ops.Tx(ctx, auth.SessionFrom(ctx).Actor(), "member.edit", detail, func(tx pgx.Tx) error {
+		if err := lockRoster(ctx, tx); err != nil {
+			return err
+		}
+		var before memberEdit
+		err := tx.QueryRow(ctx, `SELECT student_no, name FROM members WHERE id = $1 FOR UPDATE`, id).Scan(&before.StudentNo, &before.Name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.NotFound("팀원을 찾을 수 없습니다. 명단을 새로 고쳐 보세요.")
+		}
+		if err != nil {
+			return err
+		}
+		detail["before"] = before
+		_, err = tx.Exec(ctx, `UPDATE members SET student_no = $1, name = $2 WHERE id = $3`, req.StudentNo, req.Name, id)
+		switch {
+		case ops.IsUniqueViolation(err, "members_team_id_student_no_key"):
+			return httpx.Conflict("같은 팀에 이미 있는 학번입니다.")
+		case ops.IsUniqueViolation(err, "judges_student_no_field_id_key"):
+			return httpx.Conflict("이 학번은 이미 같은 학부 다른 팀의 심사단입니다.")
+		case err != nil:
+			return err
+		}
+		return dropOwnTeamScores(ctx, tx)
+	})
+	httpx.Done(w, err)
 }
 
 func (h *Handler) template(w http.ResponseWriter, r *http.Request) {

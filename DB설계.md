@@ -41,7 +41,8 @@ audit_logs (이력)          backups (백업 기록)
 |---|---|
 | member_id, team_id, student_no | 어느 팀의 어느 팀원인지 (명단에 실제로 있는 팀원만 가능 — FK) |
 | slot | 1 또는 2. **UNIQUE (team_id, slot)** → 동시에 로그인해도 팀당 최대 2명 |
-| student_no | **UNIQUE** → 한 사람은 한 팀에서만 심사단 |
+| field_id | 팀의 학부. FK (team_id, field_id) → teams로 팀과 일치 보장 |
+| (student_no, field_id) | **UNIQUE** → 한 사람은 학부마다 한 팀에서만 심사단 (다른 학부 팀은 따로 가능) |
 | submitted_at | 최종 제출 시각. 관리자 제출 해제 = 이 값을 비움 |
 
 - 로그인: 팀 행을 잠그고 빈 자리(1 → 2)에 넣음. 자리가 없으면 "이미 2명의 심사단이 심사를 하는 중입니다."
@@ -80,8 +81,8 @@ audit_logs (이력)          backups (백업 기록)
 | 열 | 설명 |
 |---|---|
 | votes.voter_type | `student`(학생) / `staff`(교직원) / `industry`(산업체). 교직원·산업체는 학부·학과 없음 (CHECK 제약). voter_org = 산업체 업체명 / 교직원 부서 (학생은 비움) |
-| votes.voter_student_no | 학번·사번 (산업체는 없음). **같은 번호는 한 번만** (부분 UNIQUE 인덱스) |
-| votes.voter_org | 업체명 (산업체만). **업체명+성명은 한 번만** (부분 UNIQUE 인덱스) |
+| votes.voter_student_no | 학번·사번 (산업체는 없음). **같은 번호는 한 번만** (부분 UNIQUE 인덱스). 서버가 띄어쓰기·하이픈 제거, 대문자, 전각→반각으로 맞춰 저장 |
+| votes.voter_org | 업체명 (산업체), 부서 (교직원). 산업체는 **업체명+성명 한 번만** (띄어쓰기·대소문자 무시 UNIQUE 인덱스) |
 | votes.voter_name | 투표자 이름 |
 | votes.voter_field_id, department_id | 고른 학부·학과 (고른 학부에 속한 학과만 가능) |
 | vote_choices (field_id, rank, team_id) | 학부별 1·2·3위 작품. 투표 1건 = 12행 |
@@ -111,7 +112,7 @@ WHERE j.submitted_at IS NOT NULL
 GROUP BY e.team_id;
 ```
 - 순위: 분야별로 평균 → 누적 총점 순 정렬, 둘 다 같으면 공동 순위 (`RANK()`)
-- 투표 순위: 분야별로 1위 표 → 2위 표 → 3위 표 수 순, 모두 같으면 공동 순위
+- 투표 순위: 분야별로 점수(1위 표 ×3 + 2위 표 ×2 + 3위 표 ×1) 높은 순, 같으면 공동 순위 (2026-11-20 변경, 저장 구조는 그대로)
 
 ## 결정 사항
 

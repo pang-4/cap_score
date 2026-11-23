@@ -100,6 +100,7 @@ export type TeamVotes = FieldTeam & {
   second: number
   third: number
   total: number
+  score: number // 1위 3점 + 2위 2점 + 3위 1점
   rank: number
   tied: boolean
 }

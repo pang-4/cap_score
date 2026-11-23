@@ -19,6 +19,7 @@ import (
 	"simsa/internal/config"
 	"simsa/internal/httpx"
 	"simsa/internal/judging"
+	"simsa/internal/limit"
 	"simsa/internal/ops"
 	"simsa/internal/results"
 	"simsa/internal/roster"
@@ -48,7 +49,7 @@ func run() error {
 	}
 	defer db.Close()
 
-	handler, err := newHandler(ctx, db, cfg)
+	handler, err := newHandler(ctx, db, cfg, limit.ReadRule, limit.WriteRule)
 	if err != nil {
 		return err
 	}
@@ -75,7 +76,8 @@ func run() error {
 }
 
 // newHandler는 모든 API 경로를 묶는다 (서버와 통합 테스트가 같이 쓴다).
-func newHandler(ctx context.Context, db *pgxpool.Pool, cfg config.Config) (http.Handler, error) {
+// read·write는 IP별 API 요청 한도다 (운영은 limit.ReadRule·WriteRule).
+func newHandler(ctx context.Context, db *pgxpool.Pool, cfg config.Config, read, write limit.Rule) (http.Handler, error) {
 	hasher := auth.NewHasher(runtime.NumCPU())
 	if err := auth.EnsureAdmin(ctx, db, hasher, cfg.AdminPassword); err != nil {
 		return nil, err
@@ -90,8 +92,16 @@ func newHandler(ctx context.Context, db *pgxpool.Pool, cfg config.Config) (http.
 	judging.NewHandler(db, runner).Routes(mux, authH)
 	results.NewHandler(db).Routes(mux, authH)
 	voting.NewHandler(db, runner).Routes(mux, authH)
+	mux.HandleFunc("GET /robots.txt", robots)
 	mux.Handle("/", fallback(cfg.FrontendDir))
-	return httpx.Secure(mux), nil
+	return httpx.Secure(limit.API(read, write, mux)), nil
+}
+
+// robots는 검색엔진·크롤러에게 사이트 전체를 수집하지 말라고 알린다 (행사용 비공개 사이트).
+func robots(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
 }
 
 // fallback은 위에 등록되지 않은 주소를 처리한다: 없는 API는 JSON 404, 그 밖의 GET은 화면 파일.

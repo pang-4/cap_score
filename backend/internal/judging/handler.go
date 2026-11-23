@@ -93,7 +93,10 @@ type sheetResponse struct {
 	Teams     []target   `json:"teams"`
 }
 
-// sheet는 심사단 본인의 평가표: 같은 분야에서 본인 팀을 뺀 팀들(팀순서대로)과 저장된 점수.
+// ownTeam은 팀 t가 심사단 j 본인이 속한 팀인지 (같은 학번이 여러 팀에 있으면 그 팀 모두).
+const ownTeam = `EXISTS (SELECT 1 FROM members m WHERE m.team_id = t.id AND m.student_no = j.student_no)`
+
+// sheet는 심사단 본인의 평가표: 같은 분야에서 본인이 속한 팀을 모두 뺀 팀들(팀순서대로)과 저장된 점수.
 func (h *Handler) sheet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	me := auth.SessionFrom(ctx).JudgeID
@@ -114,7 +117,7 @@ func (h *Handler) sheet(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id, t.name, e.creativity, e.technical, e.feasibility
 		FROM judges j
 		JOIN teams mine ON mine.id = j.team_id
-		JOIN teams t ON t.field_id = mine.field_id AND t.id <> mine.id
+		JOIN teams t ON t.field_id = mine.field_id AND NOT `+ownTeam+`
 		LEFT JOIN evaluations e ON e.team_id = t.id AND e.judge_id = j.id
 		WHERE j.id = $1
 		ORDER BY t.sort_order`, me)
@@ -183,7 +186,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 			SELECT EXISTS (
 				SELECT 1 FROM judges j
 				JOIN teams mine ON mine.id = j.team_id
-				JOIN teams t ON t.field_id = mine.field_id AND t.id <> mine.id
+				JOIN teams t ON t.field_id = mine.field_id AND NOT `+ownTeam+`
 				WHERE j.id = $1 AND t.id = $2)`, sess.JudgeID, teamID).Scan(&allowed); err != nil {
 			return err
 		}

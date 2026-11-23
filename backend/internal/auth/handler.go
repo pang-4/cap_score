@@ -22,7 +22,7 @@ const (
 
 var (
 	errTeamFull  = httpx.Conflict("이미 2명의 심사단이 심사를 하는 중입니다.")
-	errOtherTeam = httpx.Conflict("이미 다른 팀 소속으로 심사를 진행했습니다.")
+	errOtherTeam = httpx.Conflict("이미 같은 학부의 다른 팀 소속으로 심사를 진행했습니다.")
 	errNotMember = &httpx.Problem{Status: http.StatusUnauthorized, Msg: "명단에서 찾을 수 없습니다. 학부·팀·이름·학번을 다시 확인하세요."}
 )
 
@@ -127,7 +127,7 @@ func (h *Handler) judgeLogin(w http.ResponseWriter, r *http.Request) {
 	if !httpx.ReadJSON(w, r, &req) {
 		return
 	}
-	req.StudentNo, req.Name = strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Name)
+	req.StudentNo, req.Name = httpx.CleanID(req.StudentNo), httpx.CleanText(req.Name)
 	if req.TeamID <= 0 || req.StudentNo == "" || req.Name == "" {
 		httpx.Error(w, http.StatusBadRequest, "학부, 팀, 이름, 학번을 모두 입력하세요.")
 		return
@@ -166,9 +166,13 @@ func (h *Handler) judgeLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // claimSeat은 이 사람의 심사단 자리를 돌려준다: 이미 이 팀 심사단이면 그 자리, 아니면 빈 자리(1번 → 2번)를 차지한다.
+// 한 사람은 학부마다 한 팀에서만 심사단이 된다 (다른 학부 팀이면 따로 심사단 가능).
 func claimSeat(ctx context.Context, tx pgx.Tx, st ops.State, memberID, teamID int64, studentNo string) (int64, error) {
 	var judgeID, judgeTeam int64
-	err := tx.QueryRow(ctx, `SELECT id, team_id FROM judges WHERE student_no = $1`, studentNo).Scan(&judgeID, &judgeTeam)
+	err := tx.QueryRow(ctx, `
+		SELECT j.id, j.team_id FROM judges j
+		WHERE j.student_no = $1 AND j.field_id = (SELECT field_id FROM teams WHERE id = $2)`,
+		studentNo, teamID).Scan(&judgeID, &judgeTeam)
 	switch {
 	case err == nil && judgeTeam == teamID:
 		return judgeID, nil // 같은 팀으로 다시 로그인
@@ -182,20 +186,20 @@ func claimSeat(ctx context.Context, tx pgx.Tx, st ops.State, memberID, teamID in
 	}
 
 	// 같은 팀에 동시에 로그인하면 팀 행 잠금으로 한 명씩 차례로 처리한다.
-	// 그래도 UNIQUE (team_id, slot)과 UNIQUE (student_no)가 마지막에 한 번 더 막는다.
+	// 그래도 UNIQUE (team_id, slot)과 UNIQUE (student_no, field_id)가 마지막에 한 번 더 막는다.
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM teams WHERE id = $1 FOR UPDATE`, teamID); err != nil {
 		return 0, err
 	}
 	err = tx.QueryRow(ctx, `
-		INSERT INTO judges (member_id, team_id, student_no, slot)
-		SELECT $1, $2, $3, s FROM generate_series(1, 2) AS s
-		WHERE s NOT IN (SELECT slot FROM judges WHERE team_id = $2)
+		INSERT INTO judges (member_id, team_id, field_id, student_no, slot)
+		SELECT $1, $2, t.field_id, $3, s FROM teams t, generate_series(1, 2) AS s
+		WHERE t.id = $2 AND s NOT IN (SELECT slot FROM judges WHERE team_id = $2)
 		ORDER BY s LIMIT 1
 		RETURNING id`, memberID, teamID, studentNo).Scan(&judgeID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), ops.IsUniqueViolation(err, "judges_team_id_slot_key"):
 		return 0, errTeamFull
-	case ops.IsUniqueViolation(err, "judges_student_no_key"):
+	case ops.IsUniqueViolation(err, "judges_student_no_field_id_key"):
 		return 0, errOtherTeam
 	}
 	return judgeID, err

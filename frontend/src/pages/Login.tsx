@@ -13,10 +13,16 @@ const NO_DEPT = 'none'
 export function Login() {
   const options = useLoad(() => api.get<Options>('/options'))
   const expired = (useLocation().state as { expired?: boolean } | null)?.expired
+  const { session } = useAuth()
 
   return (
     <Page title="학생 심사단 로그인" back="/">
       {expired && <Alert tone="info">로그인이 만료되었습니다. 다시 로그인하세요.</Alert>}
+      {session?.role === 'student' && (
+        <Alert tone="success">
+          지금 <strong>{session.team}</strong> 팀 {session.name}(으)로 로그인되어 있습니다. <Link to="/judge">평가표로 가기 ›</Link>
+        </Alert>
+      )}
       {options.data ? <JudgeForm options={options.data} /> : <Loading error={options.error} />}
       <p className="center small admin-link">
         <Link to="/admin/login">관리자 로그인</Link>

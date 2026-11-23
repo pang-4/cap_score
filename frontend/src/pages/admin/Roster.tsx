@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 
-import { Alert, Badge, Button, Card, Loading, Table } from '../../components/ui'
+import { Alert, Badge, Button, Card, Loading, Table, TextField } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useAction, useLoad } from '../../lib/hooks'
 import type { ChangeAction, FieldSummary, RosterMember, RosterPreview, RosterTeam } from '../../lib/types'
@@ -165,6 +165,9 @@ function Upload({ onApplied }: { onApplied: () => void }) {
 function FieldRoster({ fieldId, onChanged }: { fieldId: number; onChanged: () => void }) {
   const roster = useLoad(() => api.get<RosterTeam[]>(`/admin/fields/${fieldId}/roster`), fieldId)
   const action = useAction()
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<number>() // 학번·이름 고치는 중인 팀원
+  const [adding, setAdding] = useState<number>() // 팀원을 추가하는 중인 팀
 
   if (!roster.data) return <Loading error={roster.error} />
   if (roster.data.length === 0) return <Alert tone="info">등록된 팀이 없습니다. 위에서 명단 엑셀을 올려 주세요.</Alert>
@@ -195,18 +198,48 @@ function FieldRoster({ fieldId, onChanged }: { fieldId: number; onChanged: () =>
     )
   }
 
+  // 검색: 팀명·이름·학번 일부로 찾기 (띄어쓰기 무시)
+  const key = (v: string) => v.replace(/\s/g, '').toLowerCase()
+  const q = key(query)
+  const matches = (m: RosterMember) => key(m.name).includes(q) || key(m.studentNo).includes(q)
+  const teams = q ? roster.data.filter((t) => key(t.name).includes(q) || t.members.some(matches)) : roster.data
+  const saved = () => {
+    setEditing(undefined)
+    setAdding(undefined)
+    roster.reload()
+    onChanged()
+  }
+
+  const remove = (m: RosterMember, team: RosterTeam) => {
+    const warn = m.judge
+      ? `${m.name}은(는) 심사단입니다. 명단에서 삭제하면 심사단 자리와 이 사람이 입력한 점수가 모두 지워집니다. 삭제할까요?`
+      : `${team.name} 팀에서 ${m.name}(${m.studentNo})을(를) 명단에서 삭제할까요?`
+    if (!confirm(warn) || !confirm('삭제하면 되돌릴 수 없습니다. 진짜 삭제하시겠습니까?')) return
+    action.run(() => api.send('DELETE', `/admin/members/${m.id}`)).then(saved)
+  }
+
   return (
     <Card title={`등록된 팀 ${roster.data.length}개`}>
       <Alert>{action.error}</Alert>
+      <TextField label="찾기" placeholder="팀명, 이름, 학번" value={query} onChange={(e) => setQuery(e.target.value)} type="search" />
+      {q && teams.length === 0 && <p className="muted small">찾는 팀·학생이 이 학부에 없습니다.</p>}
       <div className="roster">
-        {roster.data.map((team) => (
+        {teams.map((team) => (
           <div key={team.id} className="roster__team">
             <div className="roster__head">
               <span className="muted small">{team.order}</span>
               <strong>{team.name}</strong>
               <span className="muted small">{team.department || '학과 없음'}</span>
               <span className="muted small">팀원 {team.members.length}명 · 심사단 {team.members.filter((m) => m.judge).length}/2</span>
+              {adding !== team.id && (
+                <span className="roster__edit"><Button variant="ghost" onClick={() => setAdding(team.id)}>+ 팀원 추가</Button></span>
+              )}
             </div>
+            {adding === team.id && (
+              <MemberForm path={`/admin/teams/${team.id}/members`} method="POST" submitLabel="추가"
+                note={`${team.name} 팀에 추가합니다. 명단 엑셀을 다시 올리면 엑셀 내용으로 돌아가니 엑셀에도 넣어 두세요.`}
+                onDone={saved} onCancel={() => setAdding(undefined)} />
+            )}
             {team.members.map((m) => (
               <div key={m.id} className={m.judge ? 'roster__student roster__student--judge' : 'roster__student'}>
                 <span>{m.name} <span className="muted small">{m.studentNo}</span></span>
@@ -216,12 +249,57 @@ function FieldRoster({ fieldId, onChanged }: { fieldId: number; onChanged: () =>
                     {m.judge.submitted ? <Badge tone="good">제출</Badge> : <Badge>미제출</Badge>}
                   </span>
                 )}
+                {editing !== m.id && (
+                  <span className="roster__edit">
+                    <Button variant="ghost" onClick={() => setEditing(m.id)}>수정</Button>
+                    <Button variant="ghost" onClick={() => remove(m, team)}>삭제</Button>
+                  </span>
+                )}
                 {m.judge && judgeActions(m)}
+                {editing === m.id && (
+                  <MemberForm path={`/admin/members/${m.id}`} method="PATCH" submitLabel="저장" initial={m}
+                    note="명단 엑셀을 다시 올리면 엑셀 내용으로 돌아갑니다. 엑셀도 함께 고쳐 두세요."
+                    onDone={saved} onCancel={() => setEditing(undefined)} />
+                )}
               </div>
             ))}
           </div>
         ))}
       </div>
     </Card>
+  )
+}
+
+// MemberForm은 팀원 추가(POST)와 학번·이름 수정(PATCH)에 함께 쓴다. 심사단의 학번을 고쳐도 로그인·점수는 유지된다.
+function MemberForm({ path, method, submitLabel, note, initial, onDone, onCancel }: {
+  path: string
+  method: 'POST' | 'PATCH'
+  submitLabel: string
+  note: string
+  initial?: { studentNo: string; name: string }
+  onDone: () => void
+  onCancel: () => void
+}) {
+  const [studentNo, setStudentNo] = useState(initial?.studentNo ?? '')
+  const [name, setName] = useState(initial?.name ?? '')
+  const action = useAction()
+  const changed = studentNo.trim() !== (initial?.studentNo ?? '') || name.trim() !== (initial?.name ?? '')
+
+  const save = (e: FormEvent) => {
+    e.preventDefault()
+    action.run(() => api.send(method, path, { studentNo, name })).then((ok) => ok && onDone())
+  }
+
+  return (
+    <form className="roster__editor stack" onSubmit={save}>
+      <TextField label="학번" value={studentNo} onChange={(e) => setStudentNo(e.target.value)} inputMode="numeric" autoFocus />
+      <TextField label="성명" value={name} onChange={(e) => setName(e.target.value)} />
+      <p className="muted small">{note}</p>
+      <Alert>{action.error}</Alert>
+      <div className="row">
+        <Button type="submit" disabled={!changed || !studentNo.trim() || !name.trim()} busy={action.busy}>{submitLabel}</Button>
+        <Button type="button" variant="ghost" onClick={onCancel}>취소</Button>
+      </div>
+    </form>
   )
 }

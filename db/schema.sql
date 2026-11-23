@@ -41,18 +41,21 @@ CREATE TABLE members (
 CREATE INDEX members_student_no_idx ON members(student_no);
 
 -- 심사단: 팀원이 로그인하는 순간 그 팀의 1번 또는 2번 자리를 차지한다.
---   UNIQUE (team_id, slot) → 동시에 로그인해도 팀당 최대 2명
---   UNIQUE (student_no)    → 한 사람은 한 팀에서만 심사단
+--   UNIQUE (team_id, slot)          → 동시에 로그인해도 팀당 최대 2명
+--   UNIQUE (student_no, field_id)   → 한 사람은 학부(분야)마다 한 팀에서만 심사단 (다른 학부 팀이면 따로 가능)
 CREATE TABLE judges (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     member_id     bigint NOT NULL UNIQUE,
     team_id       bigint NOT NULL,
-    student_no    text NOT NULL UNIQUE,
+    field_id      smallint NOT NULL,     -- 팀의 학부 (FK로 팀과 일치 보장)
+    student_no    text NOT NULL,
     slot          smallint NOT NULL CHECK (slot IN (1, 2)),
     claimed_at    timestamptz NOT NULL DEFAULT now(),
     submitted_at  timestamptz,           -- NULL = 미제출, 값 있음 = 최종 제출
     UNIQUE (team_id, slot),
-    FOREIGN KEY (member_id, team_id, student_no) REFERENCES members(id, team_id, student_no) ON DELETE CASCADE
+    UNIQUE (student_no, field_id),
+    FOREIGN KEY (member_id, team_id, student_no) REFERENCES members(id, team_id, student_no) ON DELETE CASCADE ON UPDATE CASCADE,  -- 관리자가 학번을 고치면 심사단 학번도 따라감
+    FOREIGN KEY (team_id, field_id) REFERENCES teams(id, field_id) ON DELETE CASCADE
 );
 
 -- 관리자 (1명, 비밀번호 해시는 서버 첫 실행 시 .env의 ADMIN_PASSWORD로 넣음)
@@ -64,7 +67,7 @@ CREATE TABLE admins (
 
 -- 평가 점수 (심사단 1명 × 대상 팀 1개 = 1행)
 -- 항목은 빈칸(NULL) 허용, 입력된 값만 범위 검사
--- 본인 팀·다른 분야 평가 금지는 백엔드에서 검사
+-- 본인이 속한 팀(여러 팀이면 모두)·다른 분야 평가 금지는 백엔드에서 검사
 CREATE TABLE evaluations (
     judge_id     bigint NOT NULL REFERENCES judges(id) ON DELETE CASCADE,
     team_id      bigint NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
@@ -169,7 +172,8 @@ CREATE TABLE votes (
      OR (voter_type = 'industry' AND voter_student_no IS NULL     AND voter_org IS NOT NULL AND voter_field_id IS NULL     AND department_id IS NULL))
 );
 CREATE UNIQUE INDEX votes_voter_student_no_key ON votes (voter_student_no) WHERE voter_student_no IS NOT NULL;  -- 학번·사번 1개당 1회
-CREATE UNIQUE INDEX votes_industry_key ON votes (voter_org, voter_name) WHERE voter_type = 'industry';        -- 업체명+성명 1회
+-- 업체명+성명 1회 (띄어쓰기·대소문자만 다른 것도 같은 사람으로 봄). 학번·사번은 서버가 한 표기로 맞춰 저장한다.
+CREATE UNIQUE INDEX votes_industry_key ON votes (lower(replace(voter_org, ' ', '')), lower(replace(voter_name, ' ', ''))) WHERE voter_type = 'industry';
 
 CREATE TABLE vote_choices (
     vote_id   bigint   NOT NULL REFERENCES votes(id) ON DELETE CASCADE,

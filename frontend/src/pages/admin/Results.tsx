@@ -45,6 +45,13 @@ export function Results() {
             <Button busy={action.busy} onClick={() => action.run(() => api.download('/admin/results/export/pdf', '학생심사결과.pdf'))}>PDF로 받기</Button>
           </div>
         </div>
+        <div className="export-box">
+          <span className="export-box__label">심사단 명단 내려받기 (최종 제출한 심사단: 학번·이름·소속·학과·팀·제출 시각)</span>
+          <div className="export-box__buttons">
+            <Button busy={action.busy} onClick={() => action.run(() => api.download('/admin/results/judges/xlsx', '학생심사단_명단.xlsx'))}>엑셀로 받기</Button>
+            <Button busy={action.busy} onClick={() => action.run(() => api.download('/admin/results/judges/pdf', '학생심사단_명단.pdf'))}>PDF로 받기</Button>
+          </div>
+        </div>
       </Card>
 
       {groupByField(r.teams).map((field) => (

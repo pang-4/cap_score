@@ -125,6 +125,12 @@ ul, ol { margin: 0; padding-left: 1.2rem; }
 .choice:active { transform: scale(0.98); }
 .choice strong { font-size: 1.35rem; }
 .choice strong::after { content: ' ›'; color: #11bbf6; }
+.home__check {
+  display: block; margin-top: 14px; padding: 14px; text-align: center; border-radius: 14px;
+  color: #fff; font-weight: 700; text-decoration: none;
+  background: rgb(255 255 255 / 8%); border: 1px solid rgb(255 255 255 / 25%);
+}
+.home__check:hover, .home__check:focus-visible { background: rgb(255 255 255 / 16%); border-color: #11bbf6; }
 .choice span { color: rgb(255 255 255 / 75%); font-size: 0.95rem; line-height: 1.4; }
 
 /* 카드 */
@@ -283,6 +289,9 @@ input[type="file"].input { flex: 1; min-width: 0; padding: 10px; }
 .roster__actions { display: flex; flex-wrap: wrap; width: 100%; }
 .roster__actions .btn { min-height: 34px; font-size: 0.85rem; }
 .roster__student--judge > span:first-child { font-weight: 700; }
+.roster__edit { display: inline-flex; gap: 2px; }
+.roster__edit .btn { min-height: 30px; padding: 2px 10px; font-size: 0.85rem; }
+.roster__editor { width: 100%; padding: 10px; margin: 4px 0; border: 1px solid var(--border); border-radius: 10px; }
 .admin-link { margin-top: 28px; }
 .admin-link a { color: var(--muted); }
 details summary { cursor: pointer; color: var(--primary); font-weight: 600; margin-bottom: 8px; }
@@ -323,3 +332,6 @@ details summary { cursor: pointer; color: var(--primary); font-weight: 600; marg
 /* 내려받기 버튼: 눈에 잘 띄게 꽉 찬 색, 넓게 두 칸 */
 .export-box__buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
 .export-box__buttons .btn { width: 100%; min-height: 52px; font-size: 1.05rem; }
+
+.submit-confirm { padding: 12px; border: 2px solid var(--primary); border-radius: 12px; background: var(--surface, var(--bg)); }
+.submit-confirm__text { white-space: pre-line; margin: 0; font-weight: 600; line-height: 1.5; }

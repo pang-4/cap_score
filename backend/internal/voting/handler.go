@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/text/width"
 
 	"simsa/internal/auth"
 	"simsa/internal/export"
@@ -39,8 +41,10 @@ func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 	admin := func(fn http.HandlerFunc) http.HandlerFunc { return a.Require(fn, auth.RoleAdmin) }
 	mux.HandleFunc("GET /api/options", h.options)
 	mux.HandleFunc("POST /api/vote", h.vote)
+	mux.HandleFunc("POST /api/vote/check", h.checkVote)
 	mux.HandleFunc("GET /api/admin/voting/results", admin(h.results))
 	mux.HandleFunc("GET /api/admin/voting/export/{format}", admin(export.Handler("votes", h.book)))
+	mux.HandleFunc("GET /api/admin/voting/voters", admin(h.findVoters))
 }
 
 type option struct {
@@ -105,9 +109,25 @@ type voteRequest struct {
 	Choices      []fieldChoice `json:"choices"`
 }
 
+// idKey는 학번·사번을 한 가지 표기로 맞춘다. 띄어쓰기·하이픈·대소문자·전각 문자를 바꿔 다시 투표하는 것을 막는다.
+// 예: " 2026-1234 ", "２０２６１２３４" → "20261234", "s001" → "S001"
+func idKey(no string) string {
+	no = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '-' {
+			return -1
+		}
+		return r
+	}, width.Fold.String(httpx.CleanText(no)))
+	return strings.ToUpper(no)
+}
+
+// tidy는 앞뒤 공백을 지우고, 안쪽 연속 공백은 한 칸으로, 전각 영문·숫자는 반각으로 바꾼다.
+func tidy(s string) string {
+	return strings.Join(strings.Fields(width.Fold.String(httpx.CleanText(s))), " ")
+}
+
 func (req *voteRequest) normalize() error {
-	req.StudentNo, req.Organization, req.Name =
-		strings.TrimSpace(req.StudentNo), strings.TrimSpace(req.Organization), strings.TrimSpace(req.Name)
+	req.StudentNo, req.Organization, req.Name = idKey(req.StudentNo), tidy(req.Organization), tidy(req.Name)
 	if req.VoterType == "" {
 		req.VoterType = voterStudent
 	}
@@ -266,11 +286,12 @@ type TeamVotes struct {
 	Second    int64  `json:"second"`
 	Third     int64  `json:"third"`
 	Total     int64  `json:"total"`
+	Score     int64  `json:"score"` // 1위 3점 + 2위 2점 + 3위 1점
 	Rank      int64  `json:"rank"`
 	Tied      bool   `json:"tied"`
 }
 
-// 투표 순위 = 1위 표 → 2위 표 → 3위 표 수. 모두 같으면 공동 순위.
+// 투표 순위 = 점수(1위 표 ×3 + 2위 표 ×2 + 3위 표 ×1) 높은 순. 점수가 같으면 공동 순위.
 const resultsSQL = `
 WITH counted AS (
 	SELECT f.id AS field_id, f.name AS field_name, f.sort_order, t.id AS team_id, t.name AS team_name, t.sort_order AS team_order,
@@ -284,9 +305,9 @@ WITH counted AS (
 	LEFT JOIN vote_choices vc ON vc.team_id = t.id
 	GROUP BY f.id, t.id, d.name
 ), ranked AS (
-	SELECT *, rank() OVER (PARTITION BY field_id ORDER BY r1 DESC, r2 DESC, r3 DESC) AS rnk FROM counted
+	SELECT *, rank() OVER (PARTITION BY field_id ORDER BY 3*r1 + 2*r2 + r3 DESC) AS rnk FROM counted
 )
-SELECT field_id, field_name, team_id, team_name, dept, r1, r2, r3, r1 + r2 + r3, rnk,
+SELECT field_id, field_name, team_id, team_name, dept, r1, r2, r3, r1 + r2 + r3, 3*r1 + 2*r2 + r3, rnk,
        count(*) OVER (PARTITION BY field_id, rnk) > 1
 FROM ranked
 ORDER BY sort_order, rnk, team_order`
@@ -363,8 +384,8 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 			if t.Tied {
 				rank = "공동 " + rank
 			}
-			b.Sheet(t.FieldName, "학부", "학과", "팀", "순위", "1위 표", "2위 표", "3위 표", "합계").
-				Add(t.FieldName, cmp.Or(t.Dept, "-"), t.TeamName, rank, t.First, t.Second, t.Third, t.Total)
+			b.Sheet(t.FieldName, "학부", "학과", "팀", "순위", "점수", "1위 표", "2위 표", "3위 표", "표 합계").
+				Add(t.FieldName, cmp.Or(t.Dept, "-"), t.TeamName, rank, t.Score, t.First, t.Second, t.Third, t.Total)
 		}
 	}
 	if choice.voters {
@@ -378,17 +399,50 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 	return b, nil
 }
 
-// addVoters는 투표한 사람 명단(투표 순서대로)을 시트로 넣는다.
-func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
-	rows, err := h.db.Query(ctx, `
+// voterSQL은 투표자 한 명을 (학번·사번·업체명, 이름, 소속, 학과·부서, 투표 시각)으로 보여준다.
+const voterSQL = `
 		SELECT COALESCE(v.voter_student_no, v.voter_org), v.voter_name,
 		       CASE v.voter_type WHEN 'staff' THEN '교직원' WHEN 'industry' THEN '산업체' ELSE f.name END,
 		       COALESCE(d.name, CASE WHEN v.voter_type = 'staff' THEN v.voter_org END, '-'),
 		       to_char(v.created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
 		FROM votes v
 		LEFT JOIN departments d ON d.id = v.department_id
-		LEFT JOIN fields f ON f.id = v.voter_field_id
-		ORDER BY v.created_at`)
+		LEFT JOIN fields f ON f.id = v.voter_field_id`
+
+type voterView struct {
+	ID    string `json:"id"` // 학번·사번, 산업체는 업체명
+	Name  string `json:"name"`
+	Group string `json:"group"` // 학부 / 교직원 / 산업체
+	Dept  string `json:"dept"`  // 학과 / 부서
+	At    string `json:"at"`
+}
+
+const maxVoterMatches = 30
+
+// findVoters는 학번·사번(표기 차이 무시), 이름, 업체명 일부로 투표 기록을 찾는다 (최근 투표 순, 최대 30명).
+func (h *Handler) findVoters(w http.ResponseWriter, r *http.Request) {
+	q := tidy(r.URL.Query().Get("q"))
+	if q == "" || utf8.RuneCountInString(q) > maxVoterText {
+		httpx.Fail(w, httpx.BadRequest("찾을 학번·이름·업체명을 입력하세요."))
+		return
+	}
+	text := strings.ToLower(strings.ReplaceAll(q, " ", ""))
+	rows, err := h.db.Query(r.Context(), voterSQL+`
+		WHERE strpos(v.voter_student_no, $1) > 0
+		   OR strpos(lower(replace(v.voter_name, ' ', '')), $2) > 0
+		   OR strpos(lower(replace(v.voter_org, ' ', '')), $2) > 0
+		ORDER BY v.created_at DESC LIMIT $3`, idKey(q), text, maxVoterMatches)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[voterView])
+	httpx.Respond(w, list, err)
+}
+
+// addVoters는 투표한 사람 명단(투표 순서대로)을 시트로 넣는다.
+func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
+	rows, err := h.db.Query(ctx, voterSQL+` ORDER BY v.created_at`)
 	if err != nil {
 		return err
 	}
@@ -399,4 +453,67 @@ func (h *Handler) addVoters(ctx context.Context, b *export.Book) error {
 		return nil
 	})
 	return err
+}
+
+type checkRequest struct {
+	VoterType    string `json:"voterType"`    // student / staff / industry
+	StudentNo    string `json:"studentNo"`    // 학번·사번
+	Organization string `json:"organization"` // 산업체 업체명
+	Name         string `json:"name"`
+}
+
+type checkResponse struct {
+	Voted        bool   `json:"voted"`
+	At           string `json:"at,omitempty"`           // 투표 시각 (본인 확인된 경우만)
+	NameMismatch bool   `json:"nameMismatch,omitempty"` // 이 학번·사번으로 다른 성명의 투표가 있음
+}
+
+// nameMatchKey는 성명 비교용: 띄어쓰기·대소문자 무시.
+func nameMatchKey(name string) string {
+	return strings.ToLower(strings.ReplaceAll(tidy(name), " ", ""))
+}
+
+// checkVote는 본인이 투표했는지 알려 준다. 학번·사번(산업체는 업체명)과 성명이 모두 맞아야 투표 시각을 보여 주고,
+// 번호는 맞는데 성명이 다르면 "다른 성명으로 투표됨"만 알려 준다 (누가 했는지는 보여 주지 않음).
+func (h *Handler) checkVote(w http.ResponseWriter, r *http.Request) {
+	var req checkRequest
+	if !httpx.ReadJSON(w, r, &req) {
+		return
+	}
+	req.StudentNo, req.Organization, req.Name = idKey(req.StudentNo), tidy(req.Organization), tidy(req.Name)
+	if slices.ContainsFunc([]string{req.StudentNo, req.Organization, req.Name}, func(v string) bool {
+		return utf8.RuneCountInString(v) > maxVoterText
+	}) {
+		httpx.Fail(w, httpx.BadRequest("입력한 내용이 너무 깁니다."))
+		return
+	}
+
+	ctx := r.Context()
+	var name, at string
+	var err error
+	const atSQL = `to_char(created_at AT TIME ZONE 'Asia/Seoul', 'MM월 DD일 HH24:MI')`
+	switch {
+	case req.Name == "":
+		err = httpx.BadRequest("성명을 입력하세요.")
+	case req.VoterType == voterIndustry && req.Organization == "":
+		err = httpx.BadRequest("업체명을 입력하세요.")
+	case req.VoterType == voterIndustry:
+		err = h.db.QueryRow(ctx, `SELECT voter_name, `+atSQL+` FROM votes
+			WHERE voter_type = 'industry' AND lower(replace(voter_org, ' ', '')) = $1 AND lower(replace(voter_name, ' ', '')) = $2`,
+			nameMatchKey(req.Organization), nameMatchKey(req.Name)).Scan(&name, &at)
+	case req.StudentNo == "":
+		err = httpx.BadRequest("학번 / 사번을 입력하세요.")
+	default:
+		err = h.db.QueryRow(ctx, `SELECT voter_name, `+atSQL+` FROM votes WHERE voter_student_no = $1`, req.StudentNo).Scan(&name, &at)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.Respond(w, checkResponse{}, nil)
+	case err != nil:
+		httpx.Fail(w, err)
+	case nameMatchKey(name) != nameMatchKey(req.Name):
+		httpx.Respond(w, checkResponse{Voted: true, NameMismatch: true}, nil)
+	default:
+		httpx.Respond(w, checkResponse{Voted: true, At: at}, nil)
+	}
 }

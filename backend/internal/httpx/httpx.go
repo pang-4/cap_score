@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
 )
 
 const maxBodyBytes = 64 << 10
@@ -50,6 +52,7 @@ func Secure(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		h.Set("Cache-Control", "no-store")
+		h.Set("X-Robots-Tag", "noindex, nofollow") // 검색 결과에 주소가 나오지 않게
 
 		defer func() {
 			if p := recover(); p != nil {
@@ -60,8 +63,38 @@ func Secure(next http.Handler) http.Handler {
 				Error(w, http.StatusInternalServerError, "서버 오류가 발생했습니다.")
 			}
 		}()
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w = &failLog{ResponseWriter: w, r: r}
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// failLog는 API가 거절·실패한 요청(4xx·5xx)을 "방식 주소 상태 문구"로 로그에 남긴다 (행사 중 원인 확인용).
+// 요청 본문(학번·이름 등)은 남기지 않는다. 응답 문구는 사용자에게 보여주는 안내문뿐이다.
+type failLog struct {
+	http.ResponseWriter
+	r      *http.Request
+	status int
+}
+
+func (f *failLog) WriteHeader(status int) {
+	f.status = status
+	f.ResponseWriter.WriteHeader(status)
+}
+
+func (f *failLog) Write(b []byte) (int, error) {
+	if f.status == 0 {
+		f.status = http.StatusOK
+	}
+	if f.status >= 400 {
+		msg := string(b)
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		log.Printf("거절 %s %s %d %s", f.r.Method, f.r.URL.Path, f.status, strings.TrimSpace(msg))
+	}
+	return f.ResponseWriter.Write(b)
 }
 
 // Problem은 사용자에게 그대로 보여줘도 되는 오류다 (상태 코드 + 문구).
@@ -111,4 +144,19 @@ func Done(w http.ResponseWriter, err error) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// CleanText는 앞뒤 공백과 보이지 않는 서식 문자(엑셀·복사에서 딸려 오는 글자 방향 표시 U+202D 등)를 지운다.
+func CleanText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// CleanID는 학번·사번용: CleanText에 더해 안쪽 공백까지 모두 지운다.
+func CleanID(s string) string {
+	return strings.Join(strings.Fields(CleanText(s)), "")
 }

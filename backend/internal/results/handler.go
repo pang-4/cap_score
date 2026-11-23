@@ -24,6 +24,7 @@ func NewHandler(db *pgxpool.Pool) *Handler { return &Handler{db: db} }
 func (h *Handler) Routes(mux *http.ServeMux, a *auth.Handler) {
 	mux.HandleFunc("GET /api/admin/results", a.Require(h.list, auth.RoleAdmin))
 	mux.HandleFunc("GET /api/admin/results/export/{format}", a.Require(export.Handler("results", h.book), auth.RoleAdmin))
+	mux.HandleFunc("GET /api/admin/results/judges/{format}", a.Require(export.Handler("judges", h.judgeBook), auth.RoleAdmin))
 }
 
 type TeamResult struct {
@@ -144,4 +145,29 @@ func (h *Handler) book(r *http.Request) (*export.Book, error) {
 			Add(t.FieldName, cmp.Or(t.Dept, "-"), t.TeamName, avg, rank, t.Total, fmt.Sprintf("%d / %d", t.Count, t.MaxCount))
 	}
 	return b, nil
+}
+
+// judgeBook은 최종 제출한 학생 심사단 명단(제출 순서대로)을 온라인 투표의 투표자 명단과 같은 모양으로 만든다.
+func (h *Handler) judgeBook(r *http.Request) (*export.Book, error) {
+	rows, err := h.db.Query(r.Context(), `
+		SELECT j.student_no, m.name, f.name, COALESCE(d.name, '-'), t.name,
+		       to_char(j.submitted_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')
+		FROM judges j
+		JOIN members m ON m.id = j.member_id
+		JOIN teams t ON t.id = j.team_id
+		JOIN fields f ON f.id = j.field_id
+		LEFT JOIN departments d ON d.id = t.department_id
+		WHERE j.submitted_at IS NOT NULL
+		ORDER BY j.submitted_at, j.id`)
+	if err != nil {
+		return nil, err
+	}
+	b := export.NewBook("학생 심사단 명단")
+	sheet := b.Sheet("심사단 명단", "학번", "이름", "소속", "학과", "팀", "제출 시각")
+	var no, name, field, dept, team, at string
+	_, err = pgx.ForEachRow(rows, []any{&no, &name, &field, &dept, &team, &at}, func() error {
+		sheet.Add(no, name, field, dept, team, at)
+		return nil
+	})
+	return b, err
 }

@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 
-import { Alert, Button, Card, Checkbox, Loading, Table } from '../../components/ui'
+import { Alert, Button, Card, Checkbox, Loading, Table, TextField } from '../../components/ui'
 import { api } from '../../lib/api'
 import { groupByField, rankLabel } from '../../lib/format'
 import { useAction, useLoad } from '../../lib/hooks'
@@ -15,9 +15,11 @@ export function Voting() {
     <div className="stack">
       <Card title={`온라인 투표 결과 · 투표자 ${v.voters}명`}
         actions={<Button variant="ghost" onClick={votes.reload}>새로 고침</Button>}>
-        <p className="muted small">순위: 1위 표 → 2위 표 → 3위 표 수. 모두 같으면 공동 순위. 결과는 관리자에게만 보입니다.</p>
+        <p className="muted small">순위: 점수 = 1위 표 × 3점 + 2위 표 × 2점 + 3위 표 × 1점, 점수 높은 순. 점수가 같으면 공동 순위. 결과는 관리자에게만 보입니다.</p>
         <ExportBox fields={groupByField(v.teams).map((f) => ({ id: f.id, name: f.name }))} />
       </Card>
+
+      <VoterSearch />
 
       <div className="grid-2">
         {groupByField(v.teams).map((field) => (
@@ -27,10 +29,11 @@ export function Voting() {
               { header: '순위', cell: (t) => rankLabel(t.rank, t.tied) },
               { header: '학과', cell: (t) => t.department || '-' },
               { header: '팀', cell: (t) => t.teamName },
-              { header: '1위', align: 'right', cell: (t) => <VoteBar value={t.first} max={field.rows[0]?.first || 1} /> },
+              { header: '점수', align: 'right', cell: (t) => <VoteBar value={t.score} max={field.rows[0]?.score || 1} /> },
+              { header: '1위', align: 'right', cell: (t) => t.first },
               { header: '2위', align: 'right', cell: (t) => t.second },
               { header: '3위', align: 'right', cell: (t) => t.third },
-              { header: '합계', align: 'right', cell: (t) => t.total },
+              { header: '표 합계', align: 'right', cell: (t) => t.total },
             ]} />
           </Card>
         ))}
@@ -47,7 +50,7 @@ function Podium({ teams }: { teams: TeamVotes[] }) {
         <li key={t.teamId}>
           <span className="podium__rank">{t.rank}위</span>
           <strong>{t.teamName}</strong>
-          <span className="muted small">{rankLabel(t.rank, t.tied)} · 1위 {t.first}표 · 2위 {t.second}표 · 3위 {t.third}표</span>
+          <span className="muted small">{rankLabel(t.rank, t.tied)} · {t.score}점 · 1위 {t.first}표 · 2위 {t.second}표 · 3위 {t.third}표</span>
         </li>
       ))}
     </ol>
@@ -108,5 +111,45 @@ function ExportBox({ fields }: { fields: { id: number; name: string }[] }) {
       </div>
       {!ready && <span className="muted small">내려받을 내용을 하나 이상 고르세요.</span>}
     </div>
+  )
+}
+
+type Voter = { id: string; name: string; group: string; dept: string; at: string }
+
+// VoterSearch는 어떤 사람이 이미 투표했는지 학번·사번, 이름, 업체명 일부로 확인한다 (띄어쓰기·하이픈·대소문자 무시).
+function VoterSearch() {
+  const [query, setQuery] = useState('')
+  const [result, setResult] = useState<{ query: string; voters: Voter[] }>()
+  const action = useAction()
+
+  const search = (e: FormEvent) => {
+    e.preventDefault()
+    const q = query.trim()
+    action.run(async () => {
+      const voters = await api.get<Voter[] | null>(`/admin/voting/voters?q=${encodeURIComponent(q)}`)
+      setResult({ query: q, voters: voters ?? [] })
+    })
+  }
+
+  return (
+    <Card title="투표자 찾기">
+      <form className="stack" onSubmit={search}>
+        <p className="muted small">이미 투표했는지 확인합니다. 학번·사번, 이름, 업체명의 일부만 넣어도 됩니다 (최근 투표 순 최대 30명).</p>
+        <div className="row" style={{ alignItems: 'flex-end' }}>
+          <TextField label="학번·이름·업체명" value={query} onChange={(e) => setQuery(e.target.value)} type="search" />
+          <Button type="submit" disabled={!query.trim()} busy={action.busy}>찾기</Button>
+        </div>
+        <Alert>{action.error}</Alert>
+        {result && (result.voters.length === 0
+          ? <Alert tone="info">“{result.query}”(으)로 투표한 기록이 없습니다.</Alert>
+          : <Table rows={result.voters} rowKey={(r) => r.id + r.name + r.at} columns={[
+              { header: '학번·사번·업체명', cell: (r) => r.id },
+              { header: '이름', cell: (r) => r.name },
+              { header: '소속', cell: (r) => r.group },
+              { header: '학과·부서', cell: (r) => r.dept },
+              { header: '투표 시각', cell: (r) => r.at },
+            ]} />)}
+      </form>
+    </Card>
   )
 }

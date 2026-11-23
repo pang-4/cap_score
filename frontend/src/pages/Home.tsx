@@ -23,6 +23,7 @@ export function Home() {
             <span>학부별로 마음에 드는 작품 1·2·3위를 고릅니다.</span>
           </Link>
         </nav>
+        <Link to="/vote/check" className="home__check">내 투표 확인 ›</Link>
       </div>
     </div>
   )
